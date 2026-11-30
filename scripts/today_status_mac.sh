@@ -170,28 +170,18 @@ except Exception as e:
     print(f"ops/health FAILED: {e}")
     ops = {}
 
-print(f"Ops health: {'OK' if ops.get('ok') else 'CHECK'} — {ops.get('headline') or ops.get('summary') or ''}")
-checks = ops.get("checks") or ops.get("items") or []
+failed = ops.get("failed") or []
+print(
+    f"Ops health: {'OK' if ops.get('ok') else 'NEEDS ATTENTION'}"
+    + (f" — failed: {', '.join(failed)}" if failed else "")
+)
+checks = ops.get("checks") or []
 if isinstance(checks, list):
-    for c in checks[:12]:
-        if isinstance(c, dict):
-            name = c.get("name") or c.get("id") or c.get("check") or "?"
-            st = c.get("status") or c.get("ok") or c.get("result") or ""
-            detail = c.get("detail") or c.get("message") or ""
-            print(f"  · {name}: {st} {detail}".rstrip())
-        else:
-            print(f"  · {c}")
-elif isinstance(checks, dict):
-    for k, v in list(checks.items())[:12]:
-        print(f"  · {k}: {v}")
-
-# LaunchAgents hint from ops payload if present
-agents = ops.get("launch_agents") or ops.get("agents") or {}
-if agents:
-    print("LaunchAgents:")
-    if isinstance(agents, dict):
-        for k, v in agents.items():
-            print(f"  · {k}: {v}")
+    for c in checks:
+        if not isinstance(c, dict):
+            continue
+        mark = "OK" if c.get("ok") else "FAIL"
+        print(f"  [{mark}] {c.get('name')}: {c.get('detail') or ''}")
 
 print()
 print("Dashboard: http://127.0.0.1:8080")
