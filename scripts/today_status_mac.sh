@@ -128,9 +128,11 @@ print()
 
 # --- Trading day / MA ---
 try:
-    td = get("/api/trading-day/status")
+    # Morning/cache rebuild can exceed 12s; allow longer before declaring timeout.
+    td = get("/api/trading-day/status?refresh=1", timeout=45.0)
 except Exception as e:
     print(f"trading-day/status FAILED: {e}")
+    print("  Tip: ./scripts/hard_restart_dashboard_mac.sh then re-run this script")
     td = {}
 
 print(f"Day verdict: {td.get('verdict') or '—'} — {td.get('headline') or ''}")
