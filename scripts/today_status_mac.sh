@@ -19,9 +19,11 @@ export PYTHONNOUSERSITE=1
 
 BASE="${DASHBOARD_URL:-http://127.0.0.1:8080}"
 JSON_ONLY=0
+FORCE_REFRESH=0
 for arg in "$@"; do
   case "$arg" in
     --json|-j) JSON_ONLY=1 ;;
+    --refresh|-r) FORCE_REFRESH=1 ;;
   esac
 done
 
@@ -48,8 +50,11 @@ echo "=== Today so far ($(date '+%a %b %d %Y %I:%M %p %Z')) ==="
 echo "Dashboard: $BASE"
 echo ""
 
+export FORCE_REFRESH
 "$PY" - <<'PY'
 import json
+import os
+import urllib.error
 import urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -57,6 +62,7 @@ from zoneinfo import ZoneInfo
 BASE = "http://127.0.0.1:8080"
 ET = ZoneInfo("America/New_York")
 PT = ZoneInfo("America/Los_Angeles")
+FORCE_REFRESH = os.environ.get("FORCE_REFRESH", "0").strip() in {"1", "true", "yes"}
 
 
 def get(path: str, timeout: float = 12.0) -> dict:
@@ -70,6 +76,18 @@ def money(x) -> str:
         return f"${float(x):,.2f}"
     except (TypeError, ValueError):
         return "—"
+
+
+def trading_day_local() -> dict:
+    """Fallback when dashboard /api/trading-day/status is slow or stuck."""
+    from investment_agent.db import connect, init_db
+    from investment_agent.trading_day import build_trading_day_status
+
+    conn = connect(init_db())
+    try:
+        return build_trading_day_status(conn)
+    finally:
+        conn.close()
 
 
 now_et = datetime.now(ET)
@@ -127,15 +145,21 @@ print(
 print()
 
 # --- Trading day / MA ---
+td_path = "/api/trading-day/status?refresh=1" if FORCE_REFRESH else "/api/trading-day/status"
+td_source = "api"
 try:
-    # Morning/cache rebuild can exceed 12s; allow longer before declaring timeout.
-    td = get("/api/trading-day/status?refresh=1", timeout=45.0)
+    td = get(td_path, timeout=20.0)
 except Exception as e:
-    print(f"trading-day/status FAILED: {e}")
-    print("  Tip: ./scripts/hard_restart_dashboard_mac.sh then re-run this script")
-    td = {}
+    print(f"trading-day/status API slow/failed ({e}) — using local DB build…")
+    try:
+        td = trading_day_local()
+        td_source = "local"
+    except Exception as e2:
+        print(f"local trading-day build FAILED: {e2}")
+        td = {}
+        td_source = "none"
 
-print(f"Day verdict: {td.get('verdict') or '—'} — {td.get('headline') or ''}")
+print(f"Day verdict: {td.get('verdict') or '—'} — {td.get('headline') or ''}  [{td_source}]")
 if td.get("detail"):
     print(f"  {td['detail']}")
 pick = td.get("top_pick") or {}
@@ -155,7 +179,7 @@ else:
         print(f"  skipped {row.get('ticker')}: {row.get('reason') or row.get('verdict')}")
 
 try:
-    ma = get("/api/trading-day/market-activity")
+    ma = get("/api/trading-day/market-activity", timeout=15.0)
     print(
         f"Market activity: band={ma.get('band') or ma.get('label') or '—'} "
         f"score={ma.get('score') if ma.get('score') is not None else ma.get('ma_score', '—')} "
