@@ -29,6 +29,7 @@ from investment_agent.watchlist import (
     get_special_watch_extras,
     load_preset_tickers,
     merge_special_watch_tickers,
+    upsert_tickers,
 )
 
 ET = ZoneInfo("America/New_York")
@@ -657,3 +658,31 @@ def morning_assessment_tickers(
         "handoff": handoff,
         "from_overnight": handoff is not None and not handoff.get("stale"),
     }
+
+
+def ensure_special_watch_for_morning(
+    conn: sqlite3.Connection,
+    *,
+    shortlist_size: int = DEFAULT_SHORTLIST_SIZE,
+    special_watch_preset: str = SPECIAL_WATCH_PRESET,
+    refresh_if_missing: bool = True,
+) -> dict:
+    """Union Special Watch into morning assessment and keep those tickers active.
+
+    Shared by Mac morning prep and ``POST /api/daily-rhythm/prepare-morning``.
+    """
+    assessment = morning_assessment_tickers(
+        conn,
+        shortlist_size=shortlist_size,
+        special_watch_preset=special_watch_preset,
+        refresh_if_missing=refresh_if_missing,
+    )
+    special = assessment.get("special_watch") or []
+    if special:
+        upsert_tickers(
+            conn,
+            special,
+            source="special_watch",
+            added_via="morning_prep_forced",
+        )
+    return assessment

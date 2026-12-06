@@ -48,25 +48,17 @@ except ImportError as exc:
     sys.exit(1)
 from investment_agent.db import connect, init_db
 from investment_agent.daily_rhythm import build_trading_candidates
-from investment_agent.overnight_funnel import morning_assessment_tickers
+from investment_agent.overnight_funnel import ensure_special_watch_for_morning
 from investment_agent.period_screener import date_range_for_period, list_trading_dates, run_period_screener, save_screener_run
 from investment_agent.screen_actions import ACTION_PERIOD_SCREENER, record_screen_action
 from investment_agent.account import build_dashboard_summary
 from investment_agent.trading_day import build_trading_day_status
-from investment_agent.watchlist import upsert_tickers
 
 conn = connect(init_db())
 try:
     # Always union Tony's Special Watch into morning pre-market assessment.
-    assessment = morning_assessment_tickers(conn, refresh_if_missing=True)
+    assessment = ensure_special_watch_for_morning(conn, refresh_if_missing=True)
     special = assessment["special_watch"]
-    if special:
-        upsert_tickers(
-            conn,
-            special,
-            source="special_watch",
-            added_via="morning_prep_forced",
-        )
     summary = build_dashboard_summary(conn)
     deploy = float(summary.tradable_cash or 10000)
     start, end = date_range_for_period(14, conn=conn)

@@ -204,3 +204,29 @@ def test_union_special_watch_idempotent():
     assert trade_once.count("AAPL") == 1
     assert "VRT" in trade_twice
     assert trade_twice.count("VRT") == 1
+
+
+def test_ensure_special_watch_for_morning_activates_tickers():
+    from investment_agent.db import get_active_watchlist
+    from investment_agent.overnight_funnel import ensure_special_watch_for_morning
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "funnel.db"
+        init_db(path)
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        load_preset_into_watchlist(conn, "starter10")
+        for t in ("AAPL", "MSFT", "SPY", "DIA", "QQQ"):
+            _seed_symbol(conn, t, adv=20_000_000, avg_range=3.0, close=100)
+        add_special_watch_ticker(conn, "datacenter_us", "FORCEX")
+        _seed_symbol(conn, "FORCEX", adv=7_000_000, avg_range=2.8, close=55)
+        # Deactivate FORCEX to prove morning re-activates it.
+        conn.execute("UPDATE watchlist SET active = 0 WHERE ticker = 'FORCEX'")
+        conn.commit()
+
+        assessment = ensure_special_watch_for_morning(conn, refresh_if_missing=True)
+        active = set(get_active_watchlist(conn))
+        assert "FORCEX" in active
+        assert assessment["special_watch_included"] is True
+        assert "FORCEX" in assessment["tickers"]
+        conn.close()
