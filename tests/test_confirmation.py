@@ -19,6 +19,7 @@ from investment_agent.confirmation import (
     CONFIRMATION_PASS_MIN,
     confirmation_pass_threshold,
     evaluate_ticker_confirmation,
+    produce_ma_open,
     rank_eligible,
     save_confirmation_evaluation,
 )
@@ -76,10 +77,30 @@ def _seed_quotes(conn: sqlite3.Connection, ticker: str, *, price: float, open_px
 
 
 def test_rank_eligible_rules():
+    # Preserve / non-produce: exceptional → top-3; otherwise #1 only.
     assert rank_eligible(0, "above_average") is True
     assert rank_eligible(1, "above_average") is False
     assert rank_eligible(2, "exceptional") is True
     assert rank_eligible(3, "exceptional") is False
+    assert rank_eligible(1, "average") is False
+    assert rank_eligible(1, "below_average") is False
+
+
+def test_rank_eligible_produce_open_allows_top3():
+    # Produce MA open: #1–#3 eligible even on average / below_average bands.
+    assert rank_eligible(0, "average", produce_open=True) is True
+    assert rank_eligible(1, "average", produce_open=True) is True
+    assert rank_eligible(2, "below_average", produce_open=True) is True
+    assert rank_eligible(3, "average", produce_open=True) is False
+    # Produce closed (or preserve): above_average stays #1-only.
+    assert rank_eligible(1, "above_average", produce_open=False) is False
+
+
+def test_produce_ma_open_helper():
+    assert produce_ma_open({"produce_active": True, "allow_trade": True}) is True
+    assert produce_ma_open({"produce_active": True, "allow_trade": False}) is False
+    assert produce_ma_open({"produce_active": False, "allow_trade": True}) is False
+    assert produce_ma_open(None) is False
 
 
 def test_confirmation_pass_threshold_by_day():
@@ -203,6 +224,80 @@ def test_resolve_actionable_pick_requires_confirmation():
                 deploy=10000,
                 net_target=150,
                 confirmation_filter=block_all,
+            )
+        assert pick2 is None
+        assert any(s.get("verdict") == "NOT_CONFIRMED" for s in skipped2)
+    finally:
+        conn.close()
+
+
+def test_resolve_actionable_pick_produce_open_allows_rank2():
+    """When produce MA is open, #2 can take the day if #1 fails confirmation."""
+    conn = _conn()
+    try:
+        quotes = {
+            "AAA": {"price": 100.0, "open": 99.0, "high": 101.0, "low": 98.5, "prev_close": 98.0},
+            "BBB": {"price": 50.0, "open": 49.5, "high": 51.0, "low": 49.0, "prev_close": 49.0},
+        }
+        market_activity = {
+            "produce_active": True,
+            "allow_trade": True,
+            "band": "average",
+            "score": 52,
+        }
+        produce_open = produce_ma_open(market_activity)
+
+        def produce_filter(ticker: str, rank_index: int) -> bool:
+            if not rank_eligible(rank_index, market_activity["band"], produce_open=produce_open):
+                return False
+            # #1 fails confirm; #2 passes
+            return ticker == "BBB" and rank_index == 1
+
+        with patch(
+            "investment_agent.trading_day._live_ranked_candidates",
+            return_value=[
+                {"ticker": "AAA", "live_pass_today": True, "dollar_hit_rate_pct": 80},
+                {"ticker": "BBB", "live_pass_today": True, "dollar_hit_rate_pct": 75},
+                {"ticker": "CCC", "live_pass_today": True, "dollar_hit_rate_pct": 70},
+            ],
+        ), patch(
+            "investment_agent.trading_day._assess_pick_tradability",
+            return_value=(
+                {"limit_buy_price": 49.0, "target_price": 51.0},
+                {"verdict": "TRADABLE", "detail": "ok"},
+                {},
+            ),
+        ):
+            pick, skipped = resolve_actionable_pick(
+                conn,
+                quotes=quotes,
+                deploy=10000,
+                net_target=150,
+                confirmation_filter=produce_filter,
+            )
+        assert pick is not None
+        assert pick["ticker"] == "BBB"
+        assert any(s.get("ticker") == "AAA" and s.get("verdict") == "NOT_CONFIRMED" for s in skipped)
+
+        # Same band without produce_open: #2 is not eligible → no pick.
+        def preserve_filter(ticker: str, rank_index: int) -> bool:
+            if not rank_eligible(rank_index, "average", produce_open=False):
+                return False
+            return ticker == "BBB" and rank_index == 1
+
+        with patch(
+            "investment_agent.trading_day._live_ranked_candidates",
+            return_value=[
+                {"ticker": "AAA", "live_pass_today": True, "dollar_hit_rate_pct": 80},
+                {"ticker": "BBB", "live_pass_today": True, "dollar_hit_rate_pct": 75},
+            ],
+        ):
+            pick2, skipped2 = resolve_actionable_pick(
+                conn,
+                quotes=quotes,
+                deploy=10000,
+                net_target=150,
+                confirmation_filter=preserve_filter,
             )
         assert pick2 is None
         assert any(s.get("verdict") == "NOT_CONFIRMED" for s in skipped2)

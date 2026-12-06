@@ -964,6 +964,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         confirmations_to_dict,
         confirmation_pass_threshold,
         evaluate_session_confirmations,
+        produce_ma_open,
     )
     from investment_agent.market_activity import (
         GO_SESSION_MIN,
@@ -986,12 +987,13 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     )
 
     confirmation_filter = None
+    produce_open = produce_ma_open(market_activity)
     if market_activity.get("allow_trade"):
         conf_map = {item["ticker"]: item for item in confirmations}
         market_band = market_activity.get("band")
 
         def confirmation_filter(ticker: str, rank_index: int) -> bool:
-            if not _rank_eligible(rank_index, market_band):
+            if not _rank_eligible(rank_index, market_band, produce_open=produce_open):
                 return False
             item = conf_map.get(ticker)
             return bool(item and item.get("passes"))
@@ -1178,8 +1180,9 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         if phase == "trade_window" and ma_score < GO_SESSION_MIN and verdict == "GO":
             verdict = "CAUTION"
             headline = "Caution — average market day"
+            confirm_who = "a top-3 name confirms" if produce_open else "#1 confirms"
             detail = (
-                f"Market Activity {ma_score}/100 — trade only if #1 confirms "
+                f"Market Activity {ma_score}/100 — trade only if {confirm_who} "
                 f"(≥{CONFIRMATION_PASS_CAUTION_MIN})"
             )
         elif phase == "opening_wait" and ma_score < GO_SESSION_MIN and verdict == "GO":
