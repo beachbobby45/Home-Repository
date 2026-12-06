@@ -346,7 +346,11 @@ def evaluate_session_confirmations(
             when=dt,
         )
         result["rank"] = idx + 1
-        result["eligible"] = rank_eligible(idx, market_activity.get("band"))
+        result["eligible"] = rank_eligible(
+            idx,
+            market_activity.get("band"),
+            produce_open=produce_ma_open(market_activity),
+        )
         results.append(result)
         if persist:
             save_confirmation_evaluation(
@@ -364,15 +368,32 @@ def evaluate_session_confirmations(
     return results
 
 
-def rank_eligible(rank_index: int, market_band: str | None) -> bool:
-    """Exceptional day: #1–#3; Above average: #1 only."""
-    if market_band == "exceptional":
+def produce_ma_open(market_activity: dict | None) -> bool:
+    """True when produce day-gate is active and MA already allows entries."""
+    if not market_activity:
+        return False
+    return bool(market_activity.get("produce_active") and market_activity.get("allow_trade"))
+
+
+def rank_eligible(
+    rank_index: int,
+    market_band: str | None,
+    *,
+    produce_open: bool = False,
+) -> bool:
+    """Produce-open or exceptional: #1–#3; otherwise #1 only (preserve / non-exceptional)."""
+    if produce_open or market_band == "exceptional":
         return rank_index < RANKED_CONFIRMATION_LIMIT
     return rank_index == 0
 
 
-def _rank_eligible(rank_index: int, market_band: str | None) -> bool:
-    return rank_eligible(rank_index, market_band)
+def _rank_eligible(
+    rank_index: int,
+    market_band: str | None,
+    *,
+    produce_open: bool = False,
+) -> bool:
+    return rank_eligible(rank_index, market_band, produce_open=produce_open)
 
 
 def confirmation_allows_ticker(
@@ -380,12 +401,13 @@ def confirmation_allows_ticker(
     ticker: str,
     *,
     market_band: str | None,
+    produce_open: bool = False,
 ) -> bool:
     for item in confirmations:
         if item.get("ticker") != ticker.upper():
             continue
         rank_index = int(item.get("rank", 1)) - 1
-        if not rank_eligible(rank_index, market_band):
+        if not rank_eligible(rank_index, market_band, produce_open=produce_open):
             return False
         return bool(item.get("passes"))
     return False

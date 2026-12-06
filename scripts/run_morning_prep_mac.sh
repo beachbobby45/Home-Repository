@@ -48,10 +48,17 @@ except ImportError as exc:
     sys.exit(1)
 from investment_agent.db import connect, init_db
 from investment_agent.daily_rhythm import build_trading_candidates
-from investment_agent.period_screener import date_range_for_period, list_trading_dates, run_period_screener, save_screener_run
+from investment_agent.close_report import save_rank_snapshot
+from investment_agent.period_screener import (
+    build_ranked_candidates,
+    date_range_for_period,
+    list_trading_dates,
+    run_period_screener,
+    save_screener_run,
+)
 from investment_agent.screen_actions import ACTION_PERIOD_SCREENER, record_screen_action
 from investment_agent.account import build_dashboard_summary, set_day_gate_mode, get_day_gate_mode
-from investment_agent.trading_day import build_trading_day_status
+from investment_agent.trading_day import build_trading_day_status, today_et_str
 from investment_agent.watchlist import sync_special_watch_into_consideration
 
 conn = connect(init_db())
@@ -70,11 +77,19 @@ try:
     )
     save_screener_run(conn, result)
     record_screen_action(conn, ACTION_PERIOD_SCREENER, detail=f"Morning prep · {len(result.get('candidates', []))} candidates")
+    # Freeze today's top-20 so ops health / close reports see a rank snapshot.
+    day = today_et_str()
+    ranked = build_ranked_candidates(
+        conn, period_days=14, require_opportunity_floor=True
+    ).get("ranked", [])[:20]
+    save_rank_snapshot(conn, day, ranked)
     candidates = build_trading_candidates(conn, limit=15, period_days=14)
     status = build_trading_day_status(conn)
     conn.commit()
     print(json.dumps({
         "candidate_count": len(candidates),
+        "rank_snapshot_date": day,
+        "rank_snapshot_count": len(ranked),
         "top_pick": (status.get("top_pick") or {}).get("ticker"),
         "verdict": status.get("verdict"),
         "headline": status.get("headline"),

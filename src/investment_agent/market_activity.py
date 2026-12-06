@@ -505,13 +505,13 @@ def _build_summary(
     if day_gate_mode == DAY_GATE_PRODUCE:
         if effective_allow:
             parts.append(
-                f"PRODUCE mode — entries allowed (MA ≥{PRODUCE_TRADE_MIN}; confirm #1)"
+                f"PRODUCE mode — entries allowed (MA ≥{PRODUCE_TRADE_MIN}; confirm top-3)"
             )
             if not bull_gate_ok:
                 ret = f"{spy_20d:+.2f}%" if spy_20d is not None else "n/a"
                 parts.append(f"Bull gate soft (SPY 20d {ret})")
             elif score < GO_SESSION_MIN:
-                parts.append("CAUTION — trade only if #1 confirms (≥70)")
+                parts.append("CAUTION — trade only if a top-3 name confirms (≥70)")
         else:
             parts.append(
                 f"PRODUCE mode — NO TRADE (need MA ≥{PRODUCE_TRADE_MIN})"
