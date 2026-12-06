@@ -44,13 +44,22 @@ description: EOD ingest, FRED/Finnhub/yfinance data, 14-day period screener, ran
 FRED + Finnhub quotes + yfinance daily bars
   → ohlcv_daily, quotes, ticker_metrics, regime_snapshots
   → period_screener.build_ranked_candidates()
+  → overnight_funnel (Stage 0–5) → data/overnight_shortlist.json
+  → morning prep unions Special Watch (datacenter_us) into assessment
   → ranked list (#1, #2, #3…) for next session
 ```
+
+## Overnight funnel (Phase 1–2)
+
+- Module: `src/investment_agent/overnight_funnel.py`
+- CLI / Mac: `scripts/run_overnight_funnel.py`, `run_overnight_funnel_mac.sh`
+- Expanded preset: `universe/r1000.txt` (`build_r1000_universe.py`)
+- Do **not** loosen MA day gate. Special Watch must remain forced into morning assessment.
 
 ## Tests
 
 ```bash
-python3 -m pytest tests/test_ingest.py tests/test_historical.py tests/test_trading_days_period.py tests/test_data_freshness.py -q
+python3 -m pytest tests/test_ingest.py tests/test_historical.py tests/test_trading_days_period.py tests/test_data_freshness.py tests/test_overnight_funnel.py -q
 ```
 
 ## Related docs

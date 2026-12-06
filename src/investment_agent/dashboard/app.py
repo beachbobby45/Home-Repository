@@ -87,6 +87,7 @@ from investment_agent.journal import (
 )
 from investment_agent.growth_projection import build_ten_year_growth_plan
 from investment_agent.scenario import build_scenario_visualizer
+from investment_agent.overnight_funnel import ensure_special_watch_for_morning
 from investment_agent.watchlist import (
     add_special_watch_ticker,
     build_special_watch_report,
@@ -623,9 +624,14 @@ def api_prepare_morning(
     conn=Depends(_db),
     _: None = Depends(_require_api_key),
 ) -> dict[str, Any]:
-    """Step 2 — run screener and return trade candidates with size / sell / stop."""
+    """Step 2 — run screener and return trade candidates with size / sell / stop.
+
+    Always unions Tony's Special Watch (datacenter_us + extras) into the
+    pre-market assessment before ranking.
+    """
     if ingest_lock_active():
         raise HTTPException(status_code=503, detail=ingest_lock_message())
+    assessment = ensure_special_watch_for_morning(conn, refresh_if_missing=True)
     start, end = date_range_for_period(14, conn=conn)
     trading_dates = list_trading_dates(conn, count=14)
     from investment_agent.account import build_dashboard_summary
@@ -652,6 +658,7 @@ def api_prepare_morning(
     candidates = build_trading_candidates(conn, limit=15, period_days=14)
     status = build_trading_day_status(conn)
     rhythm = get_daily_rhythm_status(conn)
+    handoff = assessment.get("handoff") or {}
     return {
         "ok": True,
         "saved_run_id": run_id,
@@ -659,6 +666,12 @@ def api_prepare_morning(
         "candidates": candidates,
         "trading_day": status,
         "rhythm": rhythm,
+        "special_watch_preset": assessment.get("special_watch_preset"),
+        "special_watch_count": len(assessment.get("special_watch") or []),
+        "special_watch_included": assessment.get("special_watch_included"),
+        "morning_assessment_count": len(assessment.get("tickers") or []),
+        "overnight_shortlist_size": handoff.get("shortlist_size"),
+        "overnight_stale": handoff.get("stale"),
     }
 
 
