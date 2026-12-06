@@ -418,12 +418,19 @@ def resolve_actionable_picks(
     block_new_longs: bool = False,
     confirmation_filter: callable | None = None,
     limit: int = 1,
+    allow_caution: bool = False,
 ) -> tuple[list[dict], list[dict]]:
-    """Return up to `limit` live ranked names that pass intraday tradability."""
+    """Return up to `limit` live ranked names that pass intraday tradability.
+
+    When ``allow_caution`` is True (paper propose soft scorer), CAUTION names stay
+    eligible so ``select_best_tradable`` can arm the best complete plan. NOT_TRADABLE
+    is always hard-dropped. Default False preserves panel / GO-only consumers.
+    """
     skipped: list[dict] = []
     selected: list[dict] = []
     candidates = _live_ranked_candidates(conn)
     want = max(1, int(limit))
+    hard_drop = {"NOT_TRADABLE"} if allow_caution else {"NOT_TRADABLE", "CAUTION"}
 
     for idx, row in enumerate(candidates):
         if len(selected) >= want:
@@ -462,7 +469,7 @@ def resolve_actionable_picks(
             pick["source"] = "pinned"
 
         verdict = tradability.get("verdict")
-        if verdict in ("NOT_TRADABLE", "CAUTION"):
+        if verdict in hard_drop:
             skipped.append({
                 "ticker": sym,
                 "rank_score": row.get("score"),
@@ -493,6 +500,7 @@ def resolve_actionable_pick(
     net_target: float,
     block_new_longs: bool = False,
     confirmation_filter: callable | None = None,
+    allow_caution: bool = False,
 ) -> tuple[dict | None, list[dict]]:
     """Pick first live ranked name that passes intraday tradability for today's $ goal."""
     selected, skipped = resolve_actionable_picks(
@@ -503,6 +511,7 @@ def resolve_actionable_pick(
         block_new_longs=block_new_longs,
         confirmation_filter=confirmation_filter,
         limit=1,
+        allow_caution=allow_caution,
     )
     return (selected[0] if selected else None), skipped
 

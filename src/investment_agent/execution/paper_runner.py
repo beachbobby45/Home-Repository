@@ -9,7 +9,13 @@ from zoneinfo import ZoneInfo
 
 from investment_agent.account import get_day_gate_mode
 from investment_agent.backtest import _group_bars_by_date
-from investment_agent.execution.armed_plan import AllocationMode, PlanStatus, set_armed_plan_status
+from investment_agent.execution.armed_plan import (
+    AllocationMode,
+    ArmedPlan,
+    PlanStatus,
+    get_armed_plan_for_session,
+    set_armed_plan_status,
+)
 from investment_agent.execution.ops_audit import (
     LEDGER_SOURCE_PAPER,
     get_ledger_source,
@@ -37,6 +43,7 @@ from investment_agent.notify import notify_paper_buy, notify_paper_sell
 from investment_agent.providers.yfinance_bars import get_intraday_bars
 from investment_agent.pullback_entry import LIMIT_FILL_DEADLINE
 from investment_agent.risk_engine import is_kill_switch_active
+from investment_agent.strategy import MAX_STOP_RISK_DOLLARS, max_shares_for_stop_risk
 from investment_agent.trading_day import today_et_str
 
 ET = ZoneInfo("America/New_York")
@@ -141,14 +148,114 @@ def _session_already_final(
     return True
 
 
-def _resize_shares_for_cash(deploy_target: float, limit_buy: float, settled: float) -> tuple[int, float]:
-    """Shares affordable from settled cash after buy fee."""
+def _resize_shares_for_cash(
+    deploy_target: float,
+    limit_buy: float,
+    settled: float,
+    *,
+    stop: float | None = None,
+    max_stop_risk_dollars: float = MAX_STOP_RISK_DOLLARS,
+) -> tuple[int, float]:
+    """Shares affordable from settled cash after buy fee, capped at max stop-risk $."""
     budget = min(deploy_target, settled) - DEFAULT_BUY_FEE
     if budget <= 0 or limit_buy <= 0:
         return 0, 0.0
     shares = int(budget / limit_buy)
+    risk_cap = max_shares_for_stop_risk(
+        limit_buy,
+        stop=stop,
+        max_risk_dollars=max_stop_risk_dollars,
+    )
+    if risk_cap >= 0:
+        shares = min(shares, risk_cap)
     deploy = shares * limit_buy + DEFAULT_BUY_FEE if shares else 0.0
     return shares, deploy
+
+
+def _should_preserve_on_propose_fail(existing: dict[str, Any] | None) -> bool:
+    """Keep skipped_gate / in-progress ticker rows when a later re-propose is empty."""
+    if not existing:
+        return False
+    status = (existing.get("status") or "").strip()
+    ticker = (existing.get("ticker") or "").strip()
+    if not ticker:
+        return False
+    if status == "skipped_gate":
+        return True
+    if status == "in_progress":
+        return True
+    return False
+
+
+def _signal_from_armed_plan(
+    conn: sqlite3.Connection,
+    plan: ArmedPlan,
+    *,
+    session_date_et: str,
+    allocation_mode: AllocationMode | str | None,
+    day_gate_mode: str | None = None,
+) -> dict[str, Any] | None:
+    """Reuse a complete stored plan when live re-propose returns empty."""
+    status_val = (
+        plan.status.value if isinstance(plan.status, PlanStatus) else str(plan.status or "")
+    )
+    if status_val in {"cancelled", "expired", "rejected", "flat"}:
+        return None
+    if not plan.legs:
+        return None
+    leg = plan.legs[0]
+    if (
+        not leg.ticker
+        or leg.limit_buy is None
+        or leg.limit_sell is None
+        or leg.stop is None
+        or leg.shares is None
+    ):
+        return None
+    mode_out = (
+        allocation_mode.value
+        if isinstance(allocation_mode, AllocationMode)
+        else allocation_mode
+    ) or (
+        plan.allocation_mode.value
+        if isinstance(plan.allocation_mode, AllocationMode)
+        else plan.allocation_mode
+    )
+    # Prefer latest MA eval so a stale overnight allow_trade cannot force a fill.
+    allow_trade = plan.allow_trade
+    ma_score = plan.ma_score
+    try:
+        from investment_agent.market_activity import list_recent_evaluations
+
+        recent = list_recent_evaluations(conn, session_date_et[:10], limit=1)
+        if recent:
+            allow_trade = bool(recent[0].get("allow_trade"))
+            ma_score = recent[0].get("score", ma_score)
+    except Exception:  # noqa: BLE001 — keep stored plan flags if MA table missing
+        pass
+    return {
+        "ok": True,
+        "session_date_et": session_date_et,
+        "plan": plan.to_payload(),
+        "pdt": {
+            "allowed": True,
+            "cap": plan.pdt_cap,
+            "used": plan.pdt_used,
+            "reason": None,
+        },
+        "ticker": leg.ticker,
+        "limit_buy": leg.limit_buy,
+        "limit_sell": leg.limit_sell,
+        "stop": leg.stop,
+        "shares": leg.shares,
+        "deploy": leg.deploy,
+        "allow_trade": allow_trade,
+        "ma_score": ma_score,
+        "day_gate_mode": plan.day_gate_mode or day_gate_mode,
+        "allocation_mode": mode_out,
+        "selection": plan.selection_audit,
+        "from_existing_plan": True,
+    }
 
 
 def _plan_signal(
@@ -170,6 +277,19 @@ def _plan_signal(
         bars_5m_by_ticker=bars_5m_by_ticker,
     )
     if not proposed.get("ok"):
+        existing_plan = (
+            get_armed_plan_for_session(conn, session_date_et) if persist_plan else None
+        )
+        if existing_plan is not None:
+            reused = _signal_from_armed_plan(
+                conn,
+                existing_plan,
+                session_date_et=session_date_et,
+                allocation_mode=allocation_mode,
+                day_gate_mode=get_day_gate_mode(conn),
+            )
+            if reused is not None:
+                return reused
         return {
             "ok": False,
             "error": proposed.get("error"),
@@ -302,6 +422,7 @@ def _process_arm(
         float(signal.get("deploy") or 0),
         float(signal["limit_buy"]),
         float(bal["settled_cash"]),
+        stop=float(signal["stop"]) if signal.get("stop") is not None else None,
     )
     if shares < 1:
         row = {
@@ -545,6 +666,17 @@ def run_paper_tick(
             ):
                 results.append(
                     {"account_name": name, "skipped": True, "reason": "already_final", "log": existing}
+                )
+                continue
+            # Never let an empty re-propose wipe skipped_gate / in_progress with a ticker.
+            if _should_preserve_on_propose_fail(existing):
+                results.append(
+                    {
+                        "account_name": name,
+                        "skipped": True,
+                        "reason": "preserve_existing_on_propose_fail",
+                        "log": existing,
+                    }
                 )
                 continue
             waiting = _before_fill_deadline(as_of) and not force_complete
