@@ -130,6 +130,8 @@ def collect_propose_candidates(
     remaining = max(float(summary.daily_target) - today_net, 0)
     net_for_plan = remaining or float(summary.daily_target)
 
+    # Paper soft scorer must see CAUTION names (complete pullback legs); only
+    # NOT_TRADABLE is hard-dropped here. Panel top_pick stays GO-filtered above.
     selected, _skipped = resolve_actionable_picks(
         conn,
         quotes=quotes,
@@ -137,6 +139,7 @@ def collect_propose_candidates(
         net_target=net_for_plan,
         block_new_longs=bool(summary.block_new_longs),
         limit=limit,
+        allow_caution=True,
     )
     if selected:
         return selected, status
