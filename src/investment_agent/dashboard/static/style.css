@@ -2710,6 +2710,51 @@ body.automation-stopped .auto-hero {
   }
 }
 
+.readout-card {
+  margin-top: 0.75rem;
+}
+
+.readout-card .panel-head h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.readout-strip {
+  margin-top: 0.75rem;
+}
+
+.readout-note,
+.readout-list {
+  margin: 0.75rem 0 0;
+}
+
+.readout-list {
+  padding-left: 1.1rem;
+}
+
+.readout-flag {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+}
+
+.readout-flag.pass {
+  color: #bbf7d0;
+  background: rgba(34, 197, 94, 0.15);
+}
+
+.readout-flag.fail {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.15);
+}
+
+.readout-table td {
+  vertical-align: middle;
+}
+
 @media (max-width: 640px) {
   main, .app-main {
     padding: 1rem;

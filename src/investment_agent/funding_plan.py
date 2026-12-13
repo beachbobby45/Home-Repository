@@ -69,8 +69,11 @@ def funding_plan_rows(*, as_of: str | None = None) -> list[dict[str, Any]]:
             "paper_notional": PAPER_NOTIONAL,
             "status_hint": "upcoming",
             "gate": (
-                "Pass §5.2 at $15k sizing (≥30 fills, +expectancy, "
-                "beat control, DD≤10%) before any live seed"
+                "Pass the go-live bar (≥50 fills toward 100, "
+                "90% expectancy lower bound > 0, win-rate lower bound above break-even, "
+                "profit factor ≥ 1.3, beats random p<0.10, drawdown ≤ 10%, "
+                "week-over-week principal, clean ops, date ≥ 2027-01-04, "
+                "Bob's written go) before any live seed"
             ),
         },
         {

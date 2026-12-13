@@ -6,7 +6,7 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Investment Agent</title>
-  <link rel="stylesheet" href="/static/style.css?v=0.9.15" />
+  <link rel="stylesheet" href="/static/style.css?v=0.9.25" />
 </head>
 <body>
   <header class="app-header">
@@ -105,6 +105,22 @@
         <div class="auto-pnl-item"><span class="status-label">Shadow #1</span><strong id="shadow-rank-1">—</strong></div>
         <div class="auto-pnl-item"><span class="status-label">Shadow #2</span><strong id="shadow-rank-2">—</strong></div>
         <div class="auto-pnl-item"><span class="status-label">Shadow #3</span><strong id="shadow-rank-3">—</strong></div>
+      </section>
+
+      <section class="card readout-card" id="honest-vs-stored-ops">
+        <header class="panel-head">
+          <h2>Honest vs stored</h2>
+          <p class="brief">Stored paper P&amp;L includes untrusted same-bar wins.</p>
+        </header>
+        <div class="readout-body">Loading…</div>
+      </section>
+
+      <section class="card readout-card" id="random-control-strip">
+        <header class="panel-head">
+          <h2>Strategy vs random control</h2>
+          <p class="brief">Stored bootstrap. No-fills are not counted as $0.</p>
+        </header>
+        <div class="readout-body">Loading…</div>
       </section>
 
       <section class="card" id="paper-tx-panel">
@@ -539,6 +555,27 @@
           <div class="auto-pnl-item"><span class="status-label">Settled</span><strong id="acct-paper-settled">$15,000</strong></div>
           <div class="auto-pnl-item"><span class="status-label">Unsettled</span><strong id="acct-paper-unsettled">$0</strong></div>
         </div>
+        <section class="card readout-card" id="honest-vs-stored-account">
+          <header class="panel-head">
+            <h2>Honest vs stored</h2>
+            <p class="brief">Stored paper P&amp;L includes untrusted same-bar wins.</p>
+          </header>
+          <div class="readout-body">Loading…</div>
+        </section>
+        <section class="card readout-card" id="go-live-checklist">
+          <header class="panel-head">
+            <h2>Go-live checklist</h2>
+            <p class="brief">Each bar from the go-live check, with the live value. Display only.</p>
+          </header>
+          <div class="readout-body">Loading…</div>
+        </section>
+        <section class="card readout-card" id="settled-cash-panel">
+          <header class="panel-head">
+            <h2>Settled cash</h2>
+            <p class="brief">T+1 release dates and how many trades settled cash can fund today.</p>
+          </header>
+          <div class="readout-body">Loading…</div>
+        </section>
       </section>
 
       <section class="view-section" id="funding-plan-section">
@@ -749,7 +786,7 @@
         </div>
         <div class="grid grid-4 plan-kpi-grid" id="plan-kpi-grid">
           <div class="card kpi-card"><h2>$5M target year</h2><div class="metric small" id="plan-months-inj">—</div></div>
-          <div class="card kpi-card"><h2>2026 paper end</h2><div class="metric small" id="plan-paper-2026">—</div></div>
+          <div class="card kpi-card" id="plan-paper-2026-card"><h2>2026 paper end</h2><div class="metric small" id="plan-paper-2026">—</div><div class="progress-label brief" id="plan-paper-2026-honest">Honest: —</div></div>
           <div class="card kpi-card"><h2>2027 begin</h2><div class="metric small" id="plan-begin-2026">$15,000</div></div>
           <div class="card kpi-card"><h2 id="plan-y10-inj-label">2038 remaining</h2><div class="metric small" id="plan-y10-inj">—</div></div>
         </div>
@@ -894,7 +931,11 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         if (setupVer && v?.version) {
           setupVer.textContent = v.label || `v${v.version} · ${v.release || ""}`;
           if (setupHelp) {
-            if (["0.9.15", "0.9.14", "0.9.13", "0.9.12", "0.9.11", "0.9.10", "0.9.9", "0.9.8", "0.9.7", "0.9.6", "0.9.5", "0.9.4", "0.9.3"].includes(v.version)) {
+            if (v.version === "0.9.25") {
+              setupHelp.textContent =
+                "You are on v0.9.25 — Ops and Account show stored vs honest paper P&L, the go-live checklist, settled cash, and the random-control strip. Hard-refresh (Cmd+Shift+R).";
+              setupHelp.className = "brief setup-version-help setup-version-ok";
+            } else if (["0.9.15", "0.9.14", "0.9.13", "0.9.12", "0.9.11", "0.9.10", "0.9.9", "0.9.8", "0.9.7", "0.9.6", "0.9.5", "0.9.4", "0.9.3"].includes(v.version)) {
               setupHelp.textContent =
                 v.version === "0.9.15"
                   ? "You are on v0.9.15 — Plan row 2026 = gate paper P&L; 2027 Begin = $15,000 exactly (paper does not carry). Hard-refresh (Cmd+Shift+R)."
@@ -1814,25 +1855,34 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         "paper-today-net",
         todayGate.net_pnl != null ? `$${fmt(todayGate.net_pnl)}` : "$0"
       );
-      setTxt("paper-window-fills", String(arm.fills ?? 0));
       setTxt("paper-pass-flag", sb.paper_pass ? "PASS" : "Not yet");
       const goLive = sb.go_live || {};
       const goFills = goLive.fills || {};
       setTxt("go-live-flag", goLive.headline || (sb.paper_pass ? "PASS" : "Not yet"));
+      const honestFills = paper?.scoreboard?.honest_fills;
+      const honestBit = honestFills != null ? `${honestFills} honest` : "honest not yet rescored";
       setTxt(
         "go-live-fills",
         goFills.have != null
-          ? `${goFills.have}/${goFills.minimum} · toward ${goFills.progress_target}`
-          : "0/50"
+          ? `${goFills.have} stored / ${honestBit} · ${goFills.have}/${goFills.minimum} toward ${goFills.progress_target}`
+          : `0 stored / ${honestBit}`
+      );
+      setTxt(
+        "paper-window-fills",
+        `${arm.fills ?? 0} stored` + (honestFills != null ? ` · ${honestFills} honest` : "")
       );
       const shadowRanks = paper?.shadow_ranks?.by_rank || {};
+      const shadowRows = paper?.shadow_ranks?.rows || [];
       [1, 2, 3].forEach((rank) => {
         const row = shadowRanks[rank] || shadowRanks[String(rank)] || {};
+        const sessions = Number(row.sessions || 0);
         const fills = Number(row.fills || 0);
         const net = row.total_net_pnl;
         setTxt(
           `shadow-rank-${rank}`,
-          fills ? `${fills} fills · $${fmt(net)}` : "0 fills"
+          !shadowRows.length && !sessions
+            ? "no shadow data yet"
+            : (fills ? `${fills} fills · $${fmt(net)}` : "0 fills")
         );
       });
 
@@ -1894,12 +1944,134 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       `).join("");
     }
 
+    function moneySigned(n) {
+      if (n == null || n === "") return "—";
+      const v = Number(n);
+      const sign = v > 0 ? "+" : "";
+      return `${sign}$${fmt(v)}`;
+    }
+
+    function fillLine(block) {
+      if (!block) return "—";
+      const wins = block.wins != null ? `${block.wins}W` : "—";
+      return `${block.fills ?? "—"} fills / ${wins} / ${moneySigned(block.total_net_pnl)}`;
+    }
+
+    function renderHonestInto(id, data) {
+      const body = document.querySelector(`#${id} .readout-body`);
+      if (!body) return;
+      if (!data) {
+        body.textContent = "Honest comparison unavailable.";
+        return;
+      }
+      const honestText = data.available ? fillLine(data.honest) : "not yet rescored";
+      const voided = data.available && data.voided_same_bar_wins != null
+        ? String(data.voided_same_bar_wins)
+        : "—";
+      body.innerHTML = `
+        <div class="auto-pnl-strip readout-strip">
+          <div class="auto-pnl-item"><span class="status-label">Stored</span><strong>${fillLine(data.stored)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Honest</span><strong>${honestText}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Voided same-bar wins</span><strong>${voided}</strong></div>
+        </div>
+        <p class="brief readout-note">${data.note || "Stored paper P&L includes untrusted same-bar wins."}</p>`;
+    }
+
+    function renderRandomControl(data) {
+      const body = document.querySelector("#random-control-strip .readout-body");
+      if (!body) return;
+      if (!data?.available) {
+        body.innerHTML = `<p class="empty">not run yet</p><p class="brief">${data?.command || ""}</p>`;
+        return;
+      }
+      const beat = data.beats_random === true
+        ? "beats control"
+        : (data.beats_random === false ? "does not beat control" : "inconclusive");
+      const exp = (n) => (n == null ? "—" : moneySigned(n));
+      body.innerHTML = `
+        <div class="auto-pnl-strip readout-strip">
+          <div class="auto-pnl-item"><span class="status-label">Strategy expectancy</span><strong>${exp(data.gate_expectancy)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Ranks #2–#20</span><strong>${exp(data.control_expectancy)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Liquid universe</span><strong>${exp(data.universe_expectancy)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">p-value</span><strong>${data.p_value == null ? "—" : Number(data.p_value).toFixed(2)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Result</span><strong>${beat}</strong></div>
+        </div>
+        <p class="brief readout-note">${data.note || ""}</p>`;
+    }
+
+    function renderGoLiveChecklist(data) {
+      const body = document.querySelector("#go-live-checklist .readout-body");
+      if (!body) return;
+      const rows = data?.criteria || [];
+      if (!rows.length) {
+        body.textContent = "Checklist unavailable.";
+        return;
+      }
+      body.innerHTML = `
+        <p class="brief">${data.headline || ""}</p>
+        <table class="data-table readout-table"><thead><tr><th>Criterion</th><th>Live value</th><th></th></tr></thead><tbody>
+          ${rows.map((row) => `<tr><td>${row.label}</td><td>${row.value}</td><td><span class="readout-flag ${row.result === "PASS" ? "pass" : "fail"}">${row.result}</span></td></tr>`).join("")}
+        </tbody></table>`;
+    }
+
+    function renderSettledCash(data) {
+      const body = document.querySelector("#settled-cash-panel .readout-body");
+      if (!body) return;
+      if (!data) {
+        body.textContent = "Settled cash unavailable.";
+        return;
+      }
+      const releases = (data.releases || []).length
+        ? data.releases.map((r) => `<li>$${fmt(r.amount)} from ${r.from_session_date_et} releases ${r.settle_on_et} (T+1)</li>`).join("")
+        : "<li>No unsettled lots waiting for a T+1 release.</li>";
+      const scale = data.scaling || {};
+      body.innerHTML = `
+        <div class="auto-pnl-strip readout-strip">
+          <div class="auto-pnl-item"><span class="status-label">Trades fundable</span><strong>${data.trades_fundable ?? "—"}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Scaling</span><strong>${scale.label || "—"}</strong></div>
+        </div>
+        <ul class="readout-list">${releases}</ul>
+        <p class="brief readout-note">${scale.note || ""} Settled cash can fund ${data.trades_fundable ?? 0} trade(s) today. Unsettled proceeds stay on the release dates above.</p>`;
+    }
+
+    async function loadHonestAndControl() {
+      try {
+        const [honest, control] = await Promise.all([
+          api("/api/paper/honest-vs-stored"),
+          api("/api/paper/random-control"),
+        ]);
+        renderHonestInto("honest-vs-stored-ops", honest);
+        renderHonestInto("honest-vs-stored-account", honest);
+        renderRandomControl(control);
+      } catch (err) {
+        ["honest-vs-stored-ops", "honest-vs-stored-account"].forEach((id) => {
+          const body = document.querySelector(`#${id} .readout-body`);
+          if (body) body.textContent = err.message || "Readout failed";
+        });
+      }
+    }
+
+    async function loadAccountReadouts() {
+      try {
+        const [checklist, cash] = await Promise.all([
+          api("/api/paper/go-live-checklist"),
+          api("/api/paper/settled-cash"),
+        ]);
+        renderGoLiveChecklist(checklist);
+        renderSettledCash(cash);
+      } catch (err) {
+        const body = document.querySelector("#go-live-checklist .readout-body");
+        if (body) body.textContent = err.message || "Checklist failed";
+      }
+    }
+
     // Paper strip: cheap DB only — must NOT call /api/trading-day/status every poll.
     async function loadPaperAutomation() {
       try {
         const [paper, sessions] = await Promise.all([
           api("/api/paper/status"),
           api("/api/paper/sessions?limit=40"),
+          loadHonestAndControl(),
         ]);
         renderPaperAutomation(paper, lastTradingDayStatus);
         renderPaperTransactions(sessions.sessions || []);
@@ -2072,6 +2244,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
             : "Ledger source is Robinhood — dashboard balance/audit are mirrors of the broker (source of truth).";
         }
         document.getElementById("original-basis").textContent = "$" + fmt(s.original_basis);
+        loadAccountReadouts();
 
         const dailyTarget = s.daily_target ?? 200;
         document.getElementById("daily-target").textContent = "$" + fmt(dailyTarget) + "/trade";
@@ -3152,6 +3325,18 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       const y2027 = years.find((r) => r.year === 2027);
       const paperEl = document.getElementById("plan-paper-2026");
       if (paperEl && y2026) paperEl.textContent = "$" + fmt(y2026.injection?.end_balance);
+      try {
+        const paperEnd = await api("/api/plan/paper-end-2026");
+        if (paperEl) paperEl.textContent = "Stored $" + fmt(paperEnd.stored_end);
+        const honestEndEl = document.getElementById("plan-paper-2026-honest");
+        if (honestEndEl) {
+          honestEndEl.textContent = paperEnd.available && paperEnd.honest_end != null
+            ? `Honest $${fmt(paperEnd.honest_end)}`
+            : "Honest: not yet rescored";
+        }
+      } catch (_paperEndErr) {
+        /* plan table still shows the stored ledger row */
+      }
       const beginEl = document.getElementById("plan-begin-2026");
       if (beginEl && y2027) beginEl.textContent = "$" + fmt(y2027.injection?.start_balance);
       const yLast = years[years.length - 1];
