@@ -10,6 +10,7 @@ from investment_agent.account import get_setting, set_setting
 
 ACTION_SP100 = "sp100"
 ACTION_SP500 = "sp500"
+ACTION_R1000 = "r1000"
 ACTION_DATACENTER_US = "datacenter_us"
 ACTION_SP500_DATACENTER = "sp500_datacenter"
 ACTION_DAILY_INGEST = "daily_ingest"
@@ -17,10 +18,12 @@ ACTION_FULL_INGEST = "full_ingest"
 ACTION_PERIOD_SCREENER = "period_screener"
 ACTION_REFRESH_RANKED = "refresh_ranked"
 ACTION_REFRESH_LIVE = "refresh_live"
+ACTION_OVERNIGHT_FUNNEL = "overnight_funnel"
 
 PRESET_ACTIONS: dict[str, str] = {
     "sp100": ACTION_SP100,
     "sp500": ACTION_SP500,
+    "r1000": ACTION_R1000,
     "datacenter_us": ACTION_DATACENTER_US,
     "sp500_datacenter": ACTION_SP500_DATACENTER,
 }
@@ -28,6 +31,7 @@ PRESET_ACTIONS: dict[str, str] = {
 SCREEN_ACTIONS: dict[str, str] = {
     ACTION_SP100: "SP100 load",
     ACTION_SP500: "S&P 500 load",
+    ACTION_R1000: "R1000 load",
     ACTION_DATACENTER_US: "DC US watch load",
     ACTION_SP500_DATACENTER: "S&P 500 + DC US max coverage",
     ACTION_DAILY_INGEST: "Daily ingest",
@@ -35,6 +39,7 @@ SCREEN_ACTIONS: dict[str, str] = {
     ACTION_PERIOD_SCREENER: "Run screener",
     ACTION_REFRESH_RANKED: "Refresh ranked",
     ACTION_REFRESH_LIVE: "Refresh live (Step 3)",
+    ACTION_OVERNIGHT_FUNNEL: "Overnight funnel",
 }
 
 _SETTING_PREFIX = "screen_action_"

@@ -312,6 +312,9 @@
               <div class="screener-action-item" data-action="sp500">
                 <button class="btn secondary btn-sm" id="load-sp500">Load S&amp;P 500</button>
               </div>
+              <div class="screener-action-item" data-action="r1000">
+                <button class="btn secondary btn-sm" id="load-r1000">Load R1000</button>
+              </div>
               <div class="screener-action-item" data-action="datacenter_us">
                 <button class="btn secondary btn-sm" id="load-datacenter-us">DC US watch</button>
               </div>
@@ -2453,7 +2456,15 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (r.rhythm) renderDailyRhythm(r.rhythm);
       await loadPeriodScreener();
       await loadWatchlistStats();
-      toast(`Step 2 done — ${r.candidate_count || 0} candidates with buy / sell / stop on Trade tab.`);
+      const swCount = Number.isFinite(r.special_watch_count) ? r.special_watch_count : null;
+      const shortlist = Number.isFinite(r.overnight_shortlist_size) ? r.overnight_shortlist_size : null;
+      let funnelNote = "";
+      if (swCount !== null) {
+        funnelNote = ` Special Watch ${swCount}`;
+        if (shortlist !== null) funnelNote += `, overnight shortlist ${shortlist}`;
+        funnelNote += ".";
+      }
+      toast(`Step 2 done — ${r.candidate_count || 0} candidates with buy / sell / stop on Trade tab.${funnelNote}`);
     }
 
     async function refreshLiveBeforeBuy() {
@@ -3569,6 +3580,18 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
           timeoutMs: 120000,
         });
         toast(`Loaded ${r.tickers_loaded} tickers. Enable Auto Refresh in Setup, then wait for ingest or run After-Close Ingest.command.`);
+        await loadRankedAndStats();
+      } catch (e) { toast(e.message); }
+    });
+    document.getElementById("load-r1000")?.addEventListener("click", async () => {
+      if (!confirm("Load the R1000 overnight universe (~1,000 names)? Existing tickers stay active. Ingest will take longer.")) return;
+      try {
+        const r = await api("/api/watchlist/load-preset", {
+          method: "POST",
+          body: JSON.stringify({ preset: "r1000", replace: false }),
+          timeoutMs: 120000,
+        });
+        toast(`Loaded R1000: ${r.tickers_loaded} tickers (${r.tickers_activated} activated). Run After-Close Ingest, then the overnight funnel.`);
         await loadRankedAndStats();
       } catch (e) { toast(e.message); }
     });
