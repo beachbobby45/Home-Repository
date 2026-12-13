@@ -41,6 +41,7 @@ OPS_STATUSES = frozenset(
         "skipped_gate",
         "skipped_cash",
         "skipped_cap",
+        "skipped_halt",
         "no_signal",
         "in_progress",
         "waiting_signal",

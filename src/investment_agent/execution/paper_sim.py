@@ -26,6 +26,7 @@ from investment_agent.pullback_entry import LIMIT_FILL_DEADLINE, LIMIT_FILL_DEAD
 from investment_agent.strategy import ENTRY_WINDOW_ET
 
 ET = ZoneInfo("America/New_York")
+FLATTEN_BEFORE = time(15, 55)
 
 FillMode = Literal["touch", "trade_through"]
 FILL_MODE_TOUCH = "touch"
@@ -801,16 +802,34 @@ def _simulate_honest_round_trip(
                 deferred_resolution = decision.get("resolution")
             continue
 
+        if t.time() >= FLATTEN_BEFORE:
+            forced = _finish(
+                {
+                    "action": "exit",
+                    "price": float(bar["open"]),
+                    "reason": "eod_flatten",
+                    "gap": False,
+                    "resolution": "flatten_before_1555",
+                },
+                bar,
+                same_bar=False,
+            )
+            forced["flatten_alert"] = True
+            forced["detail"] = (
+                f"{forced.get('detail', '')}; ALERT forced market sell before 15:55 ET"
+            ).strip("; ")
+            return forced
+
         decision = _later_bar_decision(bar, target=sell, stop=stop, mode=mode)
         if decision["action"] == "exit":
             if deferred_resolution and decision.get("resolution") == "later_bar":
                 decision["resolution"] = f"{deferred_resolution}_then_later_bar"
             return _finish(decision, bar, same_bar=False)
 
-    if when is not None:
+    if when is not None and when.time() < FLATTEN_BEFORE:
         last = bars[-1]
         last_t = _bar_time_et(last)
-        if last_t is None or last_t.time() < time(16, 0):
+        if last_t is None or last_t.time() < FLATTEN_BEFORE:
             return _tag(
                 {
                     "scenario": "open_waiting_exit",
@@ -835,7 +854,10 @@ def _simulate_honest_round_trip(
         "fill_mode": mode,
         "fill_ts": fill_ts,
         "exit_ts": last_t.isoformat() if last_t else None,
-        "detail": f"Filled ({mode}, {entry_type}); EOD close exit",
+        "detail": (
+            f"Filled during {_window_label(entry_type)}; "
+            "ALERT forced flatten so no position is held past the close"
+        ),
     }
     priced = _priced_exit(
         base=base,
@@ -847,10 +869,11 @@ def _simulate_honest_round_trip(
         session_date=session_date,
         slippage_bps=slippage_bps,
         fee_model=fee_model,
-        reason="eod_close",
+        reason="eod_flatten",
         gap=False,
         resolution=deferred_resolution or "eod_close",
         same_bar=False,
     )
-    priced["scenario"] = "exit_eod_close"
+    priced["scenario"] = "exit_eod_flatten"
+    priced["flatten_alert"] = True
     return _tag(priced)

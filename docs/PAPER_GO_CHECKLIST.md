@@ -48,7 +48,7 @@ The dashboard scoreboard uses this bar. `paper_pass` is true only when every row
 | 5 | Gate book **beats the bootstrap random control at p < 0.10** | ☐ | `scripts/run_random_pick_control.py` |
 | 6 | Max drawdown on the equity path **≤ 10%** | ☐ | Peak-to-trough of starting cash plus filled nets |
 | 7 | **Positive week-over-week** slope of week-ending principal | ☐ | At least two ISO weeks |
-| 8 | Ops clean: known session statuses only, kill switch off | ☐ | Session log |
+| 8 | Ops clean: known session statuses only, kill switch off. Regulatory gate is settled cash (buying power is not deployable). The 5-trades/week count is an operator policy and defaults off (`OPERATOR_WEEKLY_DAY_TRADE_CAP`) | ☐ | Session log / cash ledger |
 | 9 | Calendar date **on or after 2027-01-04** | ☐ | Not before the earliest live date |
 | 10 | **Bob's written go** stored in app setting `bob_written_go` | ☐ | Empty until Bob writes it |
 

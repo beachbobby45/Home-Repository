@@ -2,6 +2,12 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.20 — Settled-cash gate
+
+- Deployable cash is settled cash minus cash reserved for a pending buy. Broker buying power is ignored. Sale proceeds still settle on the next NYSE session, now skipping weekends and the 2026–2027 full-day holidays.
+- The regulatory entry gate is that settled-cash check. The old 5-fills-a-week cap is an operator policy and is off unless `OPERATOR_WEEKLY_DAY_TRADE_CAP` is set (set it to `5` for the previous cap). FINRA Notice 26-10 replaced the pattern day trader rule on 2026-06-04, and that rule did not apply to cash accounts.
+- An open paper position is force-flattened before 15:55 ET, with an alert. The Risk Engine daily 2% and weekly 5% loss limits hard-stop new entries. Whole shares only.
+
 ## 0.9.19 — Stricter go-live bar
 
 - The scoreboard passes only when the gate book has at least 50 fills (progress is also shown toward 100), the 90% lower bound on expectancy is above zero, the 90% lower bound on win rate is above the break-even rate from the actual average win and loss, profit factor is at least 1.3, the bootstrap control p-value is under 0.10, path drawdown is at most 10%, week-ending principal is trending up, ops are clean, the date is on or after 2027-01-04, and `bob_written_go` is set.

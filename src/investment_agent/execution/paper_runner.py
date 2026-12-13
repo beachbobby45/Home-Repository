@@ -31,6 +31,7 @@ from investment_agent.execution.paper_ledger import (
     ensure_paper_accounts,
     get_paper_balance,
     get_session_log,
+    list_session_logs,
     paper_scoreboard,
     settle_due_cash,
     upsert_session_log,
@@ -52,7 +53,16 @@ from investment_agent.finance import DEFAULT_BUY_FEE, DEFAULT_SELL_FEE
 from investment_agent.notify import notify_paper_buy, notify_paper_sell
 from investment_agent.providers.yfinance_bars import get_intraday_bars
 from investment_agent.pullback_entry import LIMIT_FILL_DEADLINE
-from investment_agent.risk_engine import is_kill_switch_active
+from investment_agent.execution.settled_cash import (
+    deployable_cash,
+    release_reservation,
+    reserve_pending_buy,
+)
+from investment_agent.risk_engine import (
+    RISK_DAILY_LOSS_LIMIT_PCT,
+    RISK_WEEKLY_LOSS_LIMIT_PCT,
+    is_kill_switch_active,
+)
 from investment_agent.strategy import MAX_STOP_RISK_DOLLARS, max_shares_for_stop_risk
 from investment_agent.trading_day import today_et_str
 
@@ -360,6 +370,47 @@ def _fetch_minute_bars(ticker: str, session_date_et: str) -> list[dict]:
     return list(by_date.get(session_date_et[:10], []))
 
 
+def _loss_halt(
+    conn: sqlite3.Connection,
+    account_name: str,
+    session_date: str,
+    equity: float,
+) -> dict[str, Any] | None:
+    """Hard-stop new entries when the book has hit the daily 2% or weekly 5% loss."""
+    from investment_agent.execution.pdt_guard import week_monday_et
+
+    week_start = week_monday_et(session_date).isoformat()
+    logs = list_session_logs(conn, account_name=account_name, since=week_start, limit=30)
+    today_net = 0.0
+    week_net = 0.0
+    for row in logs:
+        if not row.get("filled") or row.get("net_pnl") is None:
+            continue
+        net = float(row["net_pnl"])
+        week_net += net
+        if str(row.get("session_date_et") or "")[:10] == session_date[:10]:
+            today_net += net
+    daily_limit = float(equity) * RISK_DAILY_LOSS_LIMIT_PCT / 100.0
+    weekly_limit = float(equity) * RISK_WEEKLY_LOSS_LIMIT_PCT / 100.0
+    if today_net <= -daily_limit:
+        return {
+            "scenario": "daily_loss_halt",
+            "detail": (
+                f"Daily loss ${today_net:.2f} hit −${daily_limit:.2f} "
+                f"({RISK_DAILY_LOSS_LIMIT_PCT:.1f}%); new entries stopped"
+            ),
+        }
+    if week_net <= -weekly_limit:
+        return {
+            "scenario": "weekly_loss_halt",
+            "detail": (
+                f"Weekly loss ${week_net:.2f} hit −${weekly_limit:.2f} "
+                f"({RISK_WEEKLY_LOSS_LIMIT_PCT:.1f}%); new entries stopped"
+            ),
+        }
+    return None
+
+
 def _signal_entry_type(signal: dict[str, Any]) -> str:
     """Opening Drive is an explicit entry type; everything else is the 10:00 window."""
     explicit = str(signal.get("entry_type") or "").strip().lower()
@@ -452,10 +503,26 @@ def _process_arm(
             upsert_session_log(conn, row)
             return {"account_name": account_name, "log": row}
 
+    cash_for_entry = deployable_cash(conn, account_name)
+    if not (existing and existing.get("filled")):
+        halt = _loss_halt(conn, account_name, day, float(bal["equity"]))
+        if halt is not None:
+            row = {
+                **base,
+                "status": "skipped_halt",
+                "scenario": halt["scenario"],
+                "filled": False,
+                "net_pnl": 0.0,
+                "settled_cash_after": float(bal["settled_cash"]),
+                "equity_after": float(bal["equity"]),
+                "detail": halt["detail"],
+            }
+            upsert_session_log(conn, row)
+            return {"account_name": account_name, "log": row}
     shares, deploy = _resize_shares_for_cash(
         float(signal.get("deploy") or 0),
         float(signal["limit_buy"]),
-        float(bal["settled_cash"]),
+        cash_for_entry,
         stop=float(signal["stop"]) if signal.get("stop") is not None else None,
     )
     if shares < 1:
@@ -512,6 +579,13 @@ def _process_arm(
             "payload_json": sim,
         }
         upsert_session_log(conn, row)
+        if row["filled"]:
+            reserve_pending_buy(
+                conn,
+                account_name=account_name,
+                session_date_et=day,
+                amount=float(shares) * float(row["entry_price"]),
+            )
         notify_out = None
         if notify_arm and row["filled"] and not prev_filled:
             notify_out = notify_paper_buy(
@@ -551,6 +625,7 @@ def _process_arm(
     if existing and existing.get("filled") and existing.get("status") == "complete":
         return {"account_name": account_name, "skipped": True, "reason": "already_filled", "log": existing}
 
+    release_reservation(conn, account_name=account_name, session_date_et=day)
     applied = apply_round_trip(
         conn,
         account_name=account_name,

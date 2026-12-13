@@ -73,7 +73,8 @@ class SameBarPolicyTests(unittest.TestCase):
             session_date="2026-10-16",
         )
         self.assertNotEqual(sim["scenario"], "exit_target_same_bar_as_fill")
-        self.assertEqual(sim["exit_reason"], "eod_close")
+        self.assertEqual(sim["exit_reason"], "eod_flatten")
+        self.assertTrue(sim["flatten_alert"])
         self.assertEqual(sim["same_bar_resolution"], "same_bar_target_deferred")
         self.assertLess(sim["net_pnl"], 0)
 
@@ -166,7 +167,7 @@ class SameBarPolicyTests(unittest.TestCase):
             session_date="2026-10-16",
         )
         self.assertNotEqual(sim["exit_reason"], "target")
-        self.assertEqual(sim["exit_reason"], "eod_close")
+        self.assertEqual(sim["exit_reason"], "eod_flatten")
 
 
 class EntryWindowTests(unittest.TestCase):
@@ -359,7 +360,7 @@ class RescoreTests(unittest.TestCase):
         self.assertEqual(summary["honest"]["wins"], 1)
         self.assertLess(summary["honest"]["total_net_pnl"], summary["stored"]["total_net_pnl"])
         reasons = {row["ticker"]: row["new_exit_reason"] for row in summary["rows"]}
-        self.assertEqual(reasons["AAA"], "eod_close")
+        self.assertEqual(reasons["AAA"], "eod_flatten")
         self.assertEqual(reasons["BBB"], "stop")
         self.assertEqual(reasons["CCC"], "target")
 

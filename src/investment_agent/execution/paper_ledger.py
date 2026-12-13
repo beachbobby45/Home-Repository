@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -512,15 +512,10 @@ def purge_eval_sim_pollution(
 
 
 def next_trading_day_et(session_date: date | str) -> str:
-    """Next weekday after session_date (simple exchange calendar; holidays ignored)."""
-    if isinstance(session_date, str):
-        d = date.fromisoformat(session_date[:10])
-    else:
-        d = session_date
-    nxt = d + timedelta(days=1)
-    while nxt.weekday() >= 5:
-        nxt += timedelta(days=1)
-    return nxt.isoformat()
+    """Next NYSE session (T+1). Skips weekends and full-day market holidays."""
+    from investment_agent.execution.market_calendar import next_trading_day
+
+    return next_trading_day(session_date).isoformat()
 
 
 def settle_due_cash(
@@ -583,6 +578,9 @@ def apply_round_trip(
     exit_ts: str | None,
 ) -> dict[str, Any]:
     """Debit settled for buy; credit sale proceeds to unsettled (T+1)."""
+    from investment_agent.execution.settled_cash import require_whole_shares
+
+    shares = require_whole_shares(shares)
     ensure_paper_accounts(conn)
     settle_due_cash(conn, session_date_et=session_date_et, account_name=account_name)
     bal = get_paper_balance(conn, account_name)
