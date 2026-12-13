@@ -831,11 +831,14 @@ def paper_scoreboard(
     if rc is None:
         notes += " Run scripts/run_random_pick_control.py to populate random_control_ok."
     elif random_control_ok is True:
-        notes += " Random-pick control: #1 beats random (persisted)."
+        notes += (
+            " Random control: gate-book filled expectancy beats the "
+            "ranks #2–#20 bootstrap (no-fills excluded)."
+        )
     elif random_control_ok is False:
-        notes += " Random-pick control: #1 does not beat random."
+        notes += " Random control: gate book does not beat the ranks #2–#20 bootstrap."
     else:
-        notes += " Random-pick control: inconclusive."
+        notes += " Random control: inconclusive (need gate fills and control fills)."
 
     return {
         "window": {"since": since, "until": until},

@@ -2,6 +2,13 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.17 — Random control bootstrap
+
+- The control uses the gate book's sizing: $15,000 deploy, the $50 stop-risk cap, and whole shares.
+- It runs 1,000 bootstrap draws (configurable) from ranks #2–#20 and from the liquid universe, and compares filled-trade expectancy with the `gate_approved` book.
+- No-fills are counted on their own. They are not entered as $0 in expectancy.
+- The summary includes a one-sided p-value (plus-one smoothed) for each pool.
+
 ## 0.9.16 — Paper fill honesty
 
 - A 5-minute bar that both trades through the limit and touches the target is no longer booked as a win. If 1-minute bars cover that bar, they decide the order. Otherwise a stop touch is stop-first, and a target-only touch waits for a later bar or the session close.
