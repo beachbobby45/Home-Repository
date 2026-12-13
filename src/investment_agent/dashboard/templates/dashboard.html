@@ -31,6 +31,13 @@
       <span class="brief" id="api-key-status"></span>
     </div>
     {% endif %}
+    <div id="data-freshness" class="freshness-bar" role="status" aria-live="polite">
+      <span class="freshness-item"><span class="status-label">Quotes</span> <span id="fresh-quotes">—</span></span>
+      <span class="freshness-item"><span class="status-label">Metrics</span> <span id="fresh-metrics">—</span></span>
+      <span class="freshness-item"><span class="status-label">Screener</span> <span id="fresh-screener">—</span></span>
+      <span class="freshness-item"><span class="status-label">Version</span> <span id="fresh-version">—</span></span>
+      <p class="freshness-warning" id="fresh-warning" hidden></p>
+    </div>
   </header>
 
   <div id="trading-mode-banner" class="banner paper app-banner-compact">Loading trading mode…</div>
@@ -62,6 +69,34 @@
 
     <!-- ═══ OPS — automation-first primary view ═══ -->
     <div id="view-trade" class="app-view active">
+
+      <section class="card today-panel" id="today-panel">
+        <header class="panel-head">
+          <h2>Today</h2>
+          <p class="brief" id="today-asof">Loading…</p>
+        </header>
+        <div class="today-verdict">
+          <div class="verdict-badge" id="today-badge">—</div>
+          <p class="today-reason" id="today-reason">Loading…</p>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="today-picks">
+            <thead><tr>
+              <th>#</th><th>Ticker</th><th>Opportunity</th><th>Confirm</th>
+              <th>Entry</th><th>Target</th><th>Stop</th><th>Shares</th><th>Why</th>
+            </tr></thead>
+            <tbody id="today-picks-body"><tr><td colspan="9" class="empty">Loading…</td></tr></tbody>
+          </table>
+        </div>
+        <div class="auto-pnl-strip readout-strip" id="today-facts">
+          <div class="auto-pnl-item"><span class="status-label">Settled cash</span><strong id="today-settled">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Next T+1</span><strong id="today-release">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Today P&amp;L</span><strong id="today-pnl">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">This week</span><strong id="today-week">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Fills vs 50</span><strong id="today-fills">—</strong></div>
+        </div>
+        <p class="brief readout-note" id="today-honest"></p>
+      </section>
 
       <header class="trade-page-head auto-ops-head">
         <div>
@@ -866,7 +901,7 @@
 ./scripts/hard_restart_dashboard_mac.sh --pull</pre>
           <p class="brief" id="setup-dashboard-service-status">Checking dashboard service…</p>
 
-          <h3 style="margin-top:1.25rem">1. Enable automatic data refresh (recommended)</h3>
+          <h3 id="setup-schedule" style="margin-top:1.25rem">1. Enable automatic data refresh (recommended)</h3>
           <p class="brief">Updates metrics after close (4:30 PM) and before open (6:30 AM).</p>
           <p>In Finder, open <code>Home-Repository/scripts/</code> and double-click <strong>Enable Auto Refresh.command</strong>.</p>
           <p class="brief">If double-click does not launch, paste in Terminal:</p>
@@ -1413,6 +1448,14 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       });
       const saved = localStorage.getItem("dashboard-view") || "trade";
       switchDashboardView(saved);
+      document.getElementById("data-freshness")?.addEventListener("click", (event) => {
+        const link = event.target.closest("a[data-view]");
+        if (!link) return;
+        event.preventDefault();
+        switchDashboardView(link.dataset.view || "setup");
+        const anchorId = (link.getAttribute("href") || "#setup-schedule").replace("#", "");
+        document.getElementById(anchorId)?.scrollIntoView({ block: "start" });
+      });
     }
 
     function renderTradeMath(pick, td) {
@@ -2159,6 +2202,121 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       }
     }
 
+    function escText(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[ch]));
+    }
+
+    function renderFreshness(data) {
+      const bar = document.getElementById("data-freshness");
+      if (!bar || !data) return;
+      bar.classList.toggle("stale", !!data.stale);
+      const stamp = (iso) => (iso ? fmtDateTimePT(iso) : "none");
+      const quotes = document.getElementById("fresh-quotes");
+      const metrics = document.getElementById("fresh-metrics");
+      const screener = document.getElementById("fresh-screener");
+      const version = document.getElementById("fresh-version");
+      if (quotes) quotes.textContent = stamp(data.quotes?.newest_at);
+      if (metrics) metrics.textContent = stamp(data.metrics?.newest_at);
+      if (screener) screener.textContent = data.screener?.last_at ? fmtDateTimePT(data.screener.last_at) : "not run";
+      const running = data.version?.running || "—";
+      const disk = data.version?.disk || "—";
+      if (version) version.textContent = `running v${running} · code v${disk}`;
+      const warn = document.getElementById("fresh-warning");
+      if (!warn) return;
+      const warnings = data.warnings || [];
+      if (!warnings.length) {
+        warn.hidden = true;
+        warn.innerHTML = "";
+        return;
+      }
+      const setup = data.schedule && data.schedule.installed === false
+        ? ' <a href="#setup-schedule" class="freshness-setup-link" data-view="setup">Open Setup</a>'
+        : "";
+      warn.hidden = false;
+      warn.innerHTML = escText(warnings.join(" ")) + setup;
+    }
+
+    function renderToday(data) {
+      const reason = document.getElementById("today-reason");
+      const badge = document.getElementById("today-badge");
+      const asof = document.getElementById("today-asof");
+      const body = document.getElementById("today-picks-body");
+      if (!reason || !badge || !body || !data) return;
+      const go = data.verdict === "GO";
+      badge.textContent = data.verdict || "—";
+      badge.className = "verdict-badge " + (go ? "go" : "no_go");
+      reason.textContent = data.reason || "";
+      if (asof) {
+        asof.textContent = `Calendar ${data.session_date_et || "—"} · picks from ${data.picks_session_date_et || "—"}`;
+      }
+      const picks = data.picks || [];
+      if (!picks.length) {
+        body.innerHTML = "<tr><td colspan='9' class='empty'>No stored picks yet.</td></tr>";
+      } else {
+        body.innerHTML = picks.map((row) => {
+          const selected = row.selected ? " <span class='brief'>selected</span>" : "";
+          const px = (n) => (n == null ? "—" : "$" + fmt(n));
+          const opp = row.opportunity_score == null ? "—" : Number(row.opportunity_score).toFixed(1);
+          const conf = row.confirmation_score == null ? "—" : String(row.confirmation_score);
+          const shares = row.shares == null ? "—" : String(row.shares);
+          return `<tr>
+            <td>${row.rank ?? "—"}</td>
+            <td><strong>${escText(row.ticker || "—")}</strong>${selected}</td>
+            <td>${opp}</td>
+            <td>${conf}</td>
+            <td>${px(row.entry)}</td>
+            <td>${px(row.target)}</td>
+            <td>${px(row.stop)}</td>
+            <td>${shares}</td>
+            <td class="today-why">${escText(row.why || "—")}</td>
+          </tr>`;
+        }).join("");
+      }
+      const cash = data.cash || {};
+      const pnl = data.pnl || {};
+      const rel = cash.next_release;
+      const relText = rel ? `$${fmt(rel.amount)} on ${rel.settle_on_et}` : "none waiting";
+      const setFact = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+      };
+      setFact("today-settled", cash.settled_cash == null ? "—" : "$" + fmt(cash.settled_cash));
+      setFact("today-release", relText);
+      setFact("today-pnl", moneySigned(pnl.today_net));
+      setFact("today-week", moneySigned(pnl.week_net));
+      const have = pnl.go_live_fills ?? 0;
+      const minimum = pnl.go_live_minimum ?? 50;
+      const target = pnl.go_live_target ?? 100;
+      setFact("today-fills", `${have} of ${minimum} fills · toward ${target}`);
+      const honest = document.getElementById("today-honest");
+      if (honest) honest.textContent = data.honest?.line || "";
+    }
+
+    async function loadToday() {
+      try {
+        renderToday(await api("/api/ops/today"));
+      } catch (err) {
+        const reason = document.getElementById("today-reason");
+        if (reason) reason.textContent = err.message || "Today view failed";
+      }
+    }
+
+    async function loadFreshness() {
+      try {
+        renderFreshness(await api("/api/data/freshness"));
+      } catch (err) {
+        const bar = document.getElementById("data-freshness");
+        const warn = document.getElementById("fresh-warning");
+        if (bar) bar.classList.add("stale");
+        if (warn) {
+          warn.hidden = false;
+          warn.textContent = err.message || "Freshness check failed";
+        }
+      }
+    }
+
     async function loadWalkforward() {
       try {
         renderWalkforward(await api("/api/review/walkforward"));
@@ -2190,6 +2348,8 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
           api("/api/paper/sessions?limit=40"),
           loadHonestAndControl(),
           loadTop3Why(),
+          loadToday(),
+          loadFreshness(),
         ]);
         renderPaperAutomation(paper, lastTradingDayStatus);
         renderPaperTransactions(sessions.sessions || []);

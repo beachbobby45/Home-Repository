@@ -169,6 +169,7 @@ from investment_agent.dashboard.readouts import (
     top3_why,
     walkforward_report,
 )
+from investment_agent.dashboard.today_view import build_freshness, build_today_view
 from investment_agent.funding_plan import build_funding_plan_payload
 from investment_agent.trade_proposal import (
     REJECTION_REASONS,
@@ -1025,6 +1026,18 @@ def api_paper_sessions(
 def api_ops_top3_why(conn=Depends(_db), session_date: str | None = None) -> dict[str, Any]:
     """Stored top-3 gates and the recorded pick. Read-only."""
     return top3_why(conn, session_date=session_date)
+
+
+@app.get("/api/ops/today")
+def api_ops_today(conn=Depends(_db)) -> dict[str, Any]:
+    """Today at a glance from stored rows. Read-only."""
+    return build_today_view(conn)
+
+
+@app.get("/api/data/freshness")
+def api_data_freshness(conn=Depends(_db)) -> dict[str, Any]:
+    """Quote, metrics, screener, and version freshness. Read-only."""
+    return build_freshness(conn)
 
 
 @app.get("/api/review/walkforward")
