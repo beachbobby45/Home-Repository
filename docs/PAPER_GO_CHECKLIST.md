@@ -3,6 +3,8 @@
 Use this at the **Dec 2026 30/60/90 paper review** (target close **2026-12-31**).  
 Nothing auto-deposits. Live RH requires **your written go** after the checks below.
 
+The order path, if it is built later, is [ROBINHOOD_MCP_EXECUTION_DESIGN.md](ROBINHOOD_MCP_EXECUTION_DESIGN.md). That design does not change this checklist, and `EXECUTION_LIVE` stays 0.
+
 ---
 
 ## A. Daily Mac readiness (before each paper week)
