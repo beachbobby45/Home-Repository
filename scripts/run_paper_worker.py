@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Paper ledger worker — no Robinhood. Dual arms: gate_approved + all_signals.
+"""Paper ledger worker — no order placement. Dual arms: gate_approved + all_signals.
+
+Each loop also fast-forwards the read-only ia-results clone and loads
+account_snapshot.json when it is present. A missing repo is a warning.
+
 
 Usage:
   PYTHONPATH=src .venv/bin/python3 scripts/run_paper_worker.py --once
@@ -20,6 +24,23 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from investment_agent.db import connect, init_db
 from investment_agent.execution.paper_runner import paper_status_payload, run_paper_tick
+
+
+def _pull_ia_results_quietly(conn) -> None:
+    """Read-only mirror refresh. Never raises and never places an order."""
+    try:
+        from investment_agent.broker.ia_snapshot import pull_and_load_ia_results
+
+        mirrored = pull_and_load_ia_results(conn)
+        if mirrored.get("ok"):
+            conn.commit()
+            return
+        print(
+            f"[paper-worker] ia-results: {mirrored.get('warning') or mirrored.get('reason') or 'not loaded'}",
+            flush=True,
+        )
+    except Exception as exc:
+        print(f"[paper-worker] ia-results warning: {type(exc).__name__}", flush=True)
 
 
 def main() -> int:
@@ -73,6 +94,7 @@ def main() -> int:
             return 0
 
         while True:
+            _pull_ia_results_quietly(conn)
             result = run_paper_tick(
                 conn,
                 session_date_et=args.date,

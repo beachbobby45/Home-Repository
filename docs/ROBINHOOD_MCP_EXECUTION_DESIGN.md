@@ -226,7 +226,7 @@ The panel shows, per account:
 - An "as of" time from `broker_balances.captured_at`
 - A stale warning when that time is older than 10 minutes between 9:30 and 16:00 ET on a weekday, or older than 2 hours otherwise. The last figures stay on screen.
 
-`sync_account_snapshot` already stores equity, cash, buying power, position quantity, average cost, market value, orders, and fills. It has no columns for day return, total return, or a settled/unsettled split (`broker_balances.cash` is one number). The snapshot JSON carries `settled_cash`, `unsettled_cash`, `day_return`, and `total_return`. The poller maps `settled_cash` into `cash` and stores the other three inside `raw_json`. A later pull request can add columns. This document does not.
+The file contract approved by Bob on 2026-12-13 is [ACCOUNT_SNAPSHOT_SCHEMA.md](ACCOUNT_SNAPSHOT_SCHEMA.md). The loader stores settled and unsettled cash, per-position last price and day/total return, value history, and order history. The JSON sketch below is the earlier shape. The app accepts the schema document, not this sketch.
 
 Labels in the file are `agentic` for the account the trading tools target, and `other-1`, `other-2`, and so on for the rest. No account number is written. If the bot cannot tell which account the trading tools target, it writes no snapshot and alerts.
 
@@ -335,7 +335,7 @@ Each increment is off by default. None of them set `EXECUTION_LIVE`, edit Launch
 
 ## 12. Open questions
 
-1. What is the GitHub name of the new private results repository? The owner creates it. This pull request does not. Only the owner's account can read it. It holds `orders.jsonl` and `account_snapshot.json` only.
+1. The private results repository is `beachbobby45/ia-results`. Only the owner's account can read it. It holds `orders.jsonl` and `account_snapshot.json` only. The app clones it with the Mac's existing git credentials (`IA_RESULTS_DIR`, default `~/ia-results`). No new token is added to this repo.
 2. Stage A must record which trade-approvals call the live toggle requires: `review_equity_order` only, or `place_equity_order` held until the owner approves in the app. Both are specified above. Neither is sent until that note exists.
 3. The Agentic account has to be cash before Stage B. Confirm the margin agreement is deselected. This document does not check that click.
 4. `MCP_TOOLS` has no separate index-quote tool. Name it if the bot is ever asked to fetch index quotes. Regime checks stay in the app. Gold and Level 2 stay out of scope.

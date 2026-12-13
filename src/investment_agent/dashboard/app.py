@@ -141,6 +141,7 @@ from investment_agent.risk_engine import (
     auto_engaged_kill_switch,
 )
 from investment_agent.broker.client import StubBrokerClient, fixture_paper_snapshot
+from investment_agent.broker.ia_snapshot import robinhood_mirror
 from investment_agent.broker.sync import latest_broker_balance, sync_from_client
 from investment_agent.execution.armed_plan import (
     PlanStatus,
@@ -863,6 +864,12 @@ def api_risk_kill_switch(
         "kill_switch_active": is_kill_switch_active(conn),
         "status": portfolio_status_dict(snapshot),
     }
+
+
+@app.get("/api/broker/robinhood")
+def api_broker_robinhood(account: str | None = None, conn=Depends(_db)) -> dict[str, Any]:
+    """Read-only Robinhood mirror. Does not pull, place, or change a gate."""
+    return robinhood_mirror(conn, account_id=account)
 
 
 @app.get("/api/broker/status")

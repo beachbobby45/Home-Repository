@@ -596,6 +596,60 @@
 
     <!-- ═══ ACCOUNT ═══ -->
     <div id="view-account" class="app-view">
+      <section class="view-section" id="rh-mirror">
+        <header class="view-head">
+          <h2>Robinhood</h2>
+          <p class="rh-as-of" id="rh-as-of">Robinhood as of —</p>
+        </header>
+        <div id="rh-example" class="rh-example" hidden>Example data</div>
+        <div id="rh-stale" class="rh-stale" hidden>
+          <strong>STALE</strong>
+          <span id="rh-stale-text"></span>
+        </div>
+        <div id="rh-empty" class="card rh-empty">Awaiting first Robinhood snapshot</div>
+        <div id="rh-filled" hidden>
+          <div class="card rh-panel">
+            <div class="rh-picker-row">
+              <label for="rh-account-picker">Account</label>
+              <select id="rh-account-picker"></select>
+              <span class="rh-badge" id="rh-account-badge">Read only</span>
+            </div>
+            <div class="rh-kpis">
+              <div class="rh-kpi"><span class="status-label">Portfolio value</span><strong class="metric" id="rh-portfolio">—</strong></div>
+              <div class="rh-kpi"><span class="status-label">Equity</span><strong class="metric" id="rh-equity">—</strong></div>
+              <div class="rh-kpi"><span class="status-label">Settled cash</span><strong class="metric" id="rh-settled">—</strong></div>
+              <div class="rh-kpi"><span class="status-label">Unsettled cash</span><strong class="metric" id="rh-unsettled">—</strong></div>
+              <div class="rh-kpi"><span class="status-label">Buying power</span><strong class="metric" id="rh-buying-power">—</strong>
+                <span class="brief">Display only</span></div>
+              <div class="rh-kpi"><span class="status-label">Cash</span><strong class="metric" id="rh-cash">—</strong></div>
+            </div>
+            <div class="rh-chart-wrap">
+              <svg id="rh-chart" viewBox="0 0 800 180" role="img" aria-label="Portfolio value history"></svg>
+            </div>
+            <h3 class="rh-table-title">Positions</h3>
+            <div class="table-wrap">
+              <table class="data-table" id="rh-positions">
+                <thead><tr>
+                  <th>Symbol</th><th>Price</th><th>Qty</th><th>Avg cost</th><th>Market value</th>
+                  <th>Day</th><th>Day %</th><th>Total</th><th>Total %</th>
+                </tr></thead>
+                <tbody id="rh-positions-body"></tbody>
+              </table>
+            </div>
+            <h3 class="rh-table-title">Order history</h3>
+            <div class="table-wrap">
+              <table class="data-table" id="rh-orders">
+                <thead><tr>
+                  <th>Time</th><th>Symbol</th><th>Side</th><th>Type</th><th>Qty</th><th>Filled</th>
+                  <th>Avg fill</th><th>Limit</th><th>Stop</th><th>State</th>
+                </tr></thead>
+                <tbody id="rh-orders-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="view-section">
         <header class="view-head">
           <h2>Ledger &amp; balance</h2>
@@ -1434,6 +1488,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       document.querySelectorAll(".app-view").forEach((v) => {
         v.classList.toggle("active", v.id === "view-" + view);
       });
+      if (view === "account") loadRobinhoodMirror();
     }
 
     function initPlanLinks() {
@@ -2326,6 +2381,201 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       }
     }
 
+    let rhMirrorPayload = null;
+
+    function rhMoney(n) {
+      if (n == null || n === "") return "—";
+      const v = Number(n);
+      if (!Number.isFinite(v)) return "—";
+      return (v < 0 ? "-$" : "$") + fmt(Math.abs(v));
+    }
+
+    function rhSignedMoney(n) {
+      if (n == null || n === "") return "—";
+      const v = Number(n);
+      if (!Number.isFinite(v)) return "—";
+      const sign = v > 0 ? "+" : v < 0 ? "-" : "";
+      return sign + "$" + fmt(Math.abs(v));
+    }
+
+    function rhPct(n) {
+      if (n == null || n === "") return "—";
+      const v = Number(n);
+      if (!Number.isFinite(v)) return "—";
+      const sign = v > 0 ? "+" : "";
+      return sign + v.toFixed(2) + "%";
+    }
+
+    function rhClass(n) {
+      const v = Number(n);
+      if (!Number.isFinite(v) || v === 0) return "";
+      return v > 0 ? "rh-up" : "rh-down";
+    }
+
+    function rhWhen(iso) {
+      if (!iso) return "—";
+      const dt = new Date(iso);
+      if (Number.isNaN(dt.getTime())) return String(iso);
+      return new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }).format(dt);
+    }
+
+    function rhEsc(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[ch]));
+    }
+
+    function renderRhChart(points) {
+      const svg = document.getElementById("rh-chart");
+      if (!svg) return;
+      const vals = (points || []).map((p) => Number(p.portfolio_value)).filter((v) => Number.isFinite(v));
+      if (!vals.length) {
+        svg.innerHTML = "";
+        return;
+      }
+      const w = 800;
+      const h = 180;
+      const pad = 18;
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      const span = (max - min) || 1;
+      const coords = vals.map((v, i) => {
+        const x = vals.length === 1 ? w / 2 : pad + (i / (vals.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((v - min) / span) * (h - pad * 2);
+        return [x, y];
+      });
+      const line = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+      const last = coords[coords.length - 1];
+      svg.innerHTML =
+        `<polyline fill="none" stroke="#3b82f6" stroke-width="2.5" points="${line}" />` +
+        `<circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.5" fill="#3b82f6" />`;
+    }
+
+    function renderRobinhoodAccount(account) {
+      const bal = account.balances || {};
+      const set = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+      };
+      set("rh-portfolio", rhMoney(bal.portfolio_value));
+      set("rh-equity", rhMoney(bal.equity));
+      set("rh-settled", rhMoney(bal.settled_cash));
+      set("rh-unsettled", rhMoney(bal.unsettled_cash));
+      set("rh-buying-power", rhMoney(bal.buying_power));
+      set("rh-cash", rhMoney(bal.cash));
+      const badge = document.getElementById("rh-account-badge");
+      if (badge) {
+        const kind = account.is_agentic ? "Agentic" : (account.is_default ? "Individual" : "Account");
+        badge.textContent = `${kind} · read only`;
+      }
+      renderRhChart(account.value_history || []);
+      const positions = document.getElementById("rh-positions-body");
+      if (positions) {
+        const rows = account.positions || [];
+        positions.innerHTML = rows.length ? rows.map((p) => `
+          <tr>
+            <td>${rhEsc(p.symbol)}</td>
+            <td>${rhMoney(p.last_price)}</td>
+            <td>${p.quantity == null ? "—" : rhEsc(p.quantity)}</td>
+            <td>${rhMoney(p.avg_cost)}</td>
+            <td>${rhMoney(p.market_value)}</td>
+            <td class="${rhClass(p.day_return_dollars)}">${rhSignedMoney(p.day_return_dollars)}</td>
+            <td class="${rhClass(p.day_return_pct)}">${rhPct(p.day_return_pct)}</td>
+            <td class="${rhClass(p.total_return_dollars)}">${rhSignedMoney(p.total_return_dollars)}</td>
+            <td class="${rhClass(p.total_return_pct)}">${rhPct(p.total_return_pct)}</td>
+          </tr>
+        `).join("") : '<tr><td colspan="9" class="empty">No positions</td></tr>';
+      }
+      const orders = document.getElementById("rh-orders-body");
+      if (orders) {
+        const rows = account.orders || [];
+        orders.innerHTML = rows.length ? rows.map((o) => `
+          <tr>
+            <td>${rhEsc(rhWhen(o.created_at))}</td>
+            <td>${rhEsc(o.symbol)}</td>
+            <td>${rhEsc(o.side)}</td>
+            <td>${rhEsc(o.type)}</td>
+            <td>${o.quantity == null ? "—" : rhEsc(o.quantity)}</td>
+            <td>${o.filled_quantity == null ? "—" : rhEsc(o.filled_quantity)}</td>
+            <td>${rhMoney(o.avg_fill_price)}</td>
+            <td>${rhMoney(o.limit_price)}</td>
+            <td>${rhMoney(o.stop_price)}</td>
+            <td>${rhEsc(o.state)}</td>
+          </tr>
+        `).join("") : '<tr><td colspan="10" class="empty">No recent orders</td></tr>';
+      }
+    }
+
+    function renderRobinhoodMirror(data, selectedId) {
+      rhMirrorPayload = data || null;
+      const empty = document.getElementById("rh-empty");
+      const filled = document.getElementById("rh-filled");
+      const asOf = document.getElementById("rh-as-of");
+      const example = document.getElementById("rh-example");
+      const stale = document.getElementById("rh-stale");
+      const staleText = document.getElementById("rh-stale-text");
+      if (asOf) asOf.textContent = data?.header || "Robinhood as of —";
+      if (example) {
+        example.hidden = !data?.example;
+        example.textContent = "Example data";
+      }
+      if (stale) stale.hidden = !data?.stale;
+      if (staleText) staleText.textContent = data?.stale_message || "";
+      const accounts = data?.accounts || [];
+      if (!data || data.empty || !accounts.length) {
+        if (empty) {
+          empty.hidden = false;
+          empty.textContent = data?.message || "Awaiting first Robinhood snapshot";
+        }
+        if (filled) filled.hidden = true;
+        return;
+      }
+      if (empty) empty.hidden = true;
+      if (filled) filled.hidden = false;
+      const picker = document.getElementById("rh-account-picker");
+      const wanted = selectedId
+        || (picker && accounts.some((a) => a.external_account_id === picker.value) ? picker.value : null)
+        || data.selected_id
+        || accounts[0].external_account_id;
+      if (picker) {
+        const current = picker.value;
+        picker.innerHTML = accounts.map((a) => {
+          const tags = [];
+          if (a.is_agentic) tags.push("Agentic");
+          if (a.is_default) tags.push("Individual");
+          tags.push("read only");
+          const label = `${a.nickname || a.external_account_id} ····${a.account_last4 || ""} (${tags.join(", ")})`;
+          return `<option value="${rhEsc(a.external_account_id)}">${rhEsc(label)}</option>`;
+        }).join("");
+        picker.value = accounts.some((a) => a.external_account_id === wanted) ? wanted : accounts[0].external_account_id;
+        if (picker.value === current && selectedId == null) {
+          /* keep the selection the user already made */
+        }
+      }
+      const selected = accounts.find((a) => a.external_account_id === (picker ? picker.value : wanted)) || accounts[0];
+      renderRobinhoodAccount(selected);
+    }
+
+    async function loadRobinhoodMirror() {
+      try {
+        const selected = document.getElementById("rh-account-picker")?.value;
+        const data = await api("/api/broker/robinhood");
+        renderRobinhoodMirror(data, selected || null);
+      } catch (_) {
+        const empty = document.getElementById("rh-empty");
+        if (empty && empty.hidden === false) {
+          empty.textContent = "Awaiting first Robinhood snapshot";
+        }
+      }
+    }
+
     async function loadAccountReadouts() {
       try {
         const [checklist, cash] = await Promise.all([
@@ -2334,6 +2584,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         ]);
         renderGoLiveChecklist(checklist);
         renderSettledCash(cash);
+        await loadRobinhoodMirror();
       } catch (err) {
         const body = document.querySelector("#go-live-checklist .readout-body");
         if (body) body.textContent = err.message || "Checklist failed";
@@ -3970,6 +4221,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
 
     async function runLightDashboardPoll() {
       await loadPaperAutomation();
+      await loadRobinhoodMirror();
     }
 
     async function runHeavyDashboardPoll() {
@@ -4016,6 +4268,10 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
 
     initAppNav();
     initPlanLinks();
+    document.getElementById("rh-account-picker")?.addEventListener("change", (ev) => {
+      if (!rhMirrorPayload) return;
+      renderRobinhoodMirror(rhMirrorPayload, ev.target.value);
+    });
 
     function on(id, event, handler) {
       const el = document.getElementById(id);

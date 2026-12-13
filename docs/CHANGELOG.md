@@ -2,6 +2,14 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.29 — Robinhood account mirror
+
+- The Account tab shows a read-only Robinhood mirror beside the paper ledger: account picker (agentic account first, default individual account read-only), portfolio value and value-history chart, settled and unsettled cash, buying power (display only), positions, and order history. The header reads "Robinhood as of" an Eastern Time. A STALE warning appears when that time is older than 10 minutes during market hours, or 2 hours otherwise. Until the first file arrives, the panel says "Awaiting first Robinhood snapshot".
+- Stock Bot writes `account_snapshot.json` in the private `beachbobby45/ia-results` repo. The paper worker's existing 60-second loop runs `scripts/pull_ia_results.sh` (`git pull --ff-only`, or clone with the Mac's existing git credentials) and loads the file. A missing repo is a warning. No new token, and no order placement. `EXECUTION_LIVE` stays 0.
+- The snapshot contract is `docs/ACCOUNT_SNAPSHOT_SCHEMA.md`. Account numbers longer than 4 digits are refused. The example fixture is labeled example data.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch.
+
 ## 0.9.28 — Tier-lot position size
 
 - A paper account under $15,000 sits in the $10K tier ($150). The buy is sized on that $10,000 lot, not on every dollar of cash. The sell stays 1.50% above the entry and the stop stays 0.75% below it, so reward-to-risk stays 2.0. The dollar result is shares times price times 1.50%. Whole shares stay, and the $50 stop-risk cap still cuts the share count.
