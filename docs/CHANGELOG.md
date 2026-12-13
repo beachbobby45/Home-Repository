@@ -2,6 +2,13 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.23 — Robinhood adapter skeleton
+
+- `RobinhoodMcpClient` speaks the Robinhood trading MCP tools through an injected transport. It reviews an order before placing it, reuses one client order id per logical order, backs off on HTTP 429, and writes a redacted audit log.
+- Entries are limit orders. After a fill it prefers a linked target-and-stop, otherwise a limit target plus a software stop. Partial fills size the exit to the filled quantity, and a double fill does not send another order.
+- Morning and pre-order reconciliation halts on a position or order mismatch. STOP PROCESS cancels open orders.
+- No order is sent unless `EXECUTION_LIVE` is exactly `1`, the date is on or after 2027-01-04, and Bob's written-go file is present. The execution worker still uses the stub.
+
 ## 0.9.22 — Walk-forward replay
 
 - `scripts/run_walkforward.py` replays point-in-time ranks through the honest fill rules and reports expectancy, win rate, profit factor, drawdown, and the same numbers by rank, Market Activity band, and entry hour, versus a random set of nets.
