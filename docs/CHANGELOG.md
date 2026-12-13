@@ -2,6 +2,11 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.18 — Top-3 shadow ledger
+
+- `paper_shadow_ranks` records a simulated outcome for prep ranks #1, #2, and #3 each session. It does not move settled cash. The cash books still trade one name per day.
+- Fills use the honest paper rules and the gate book's $50 share cap. `GET /api/paper/shadow` and the paper strip show expectancy by rank.
+
 ## 0.9.17 — Random control bootstrap
 
 - The control uses the gate book's sizing: $15,000 deploy, the $50 stop-risk cap, and whole shares.

@@ -149,6 +149,7 @@ from investment_agent.execution.armed_plan import (
 from investment_agent.execution.propose import propose_armed_plan, pdt_status_payload
 from investment_agent.execution.paper_runner import paper_status_payload, run_paper_tick
 from investment_agent.execution.paper_ledger import list_session_logs, paper_scoreboard
+from investment_agent.execution.paper_shadow import shadow_rank_report
 from investment_agent.execution.health_check import run_health_check
 from investment_agent.execution.ops_audit import (
     KIND_TEST,
@@ -946,6 +947,12 @@ def api_paper_status(conn=Depends(_db)) -> dict[str, Any]:
 @app.get("/api/paper/scoreboard")
 def api_paper_scoreboard(conn=Depends(_db)) -> dict[str, Any]:
     return paper_scoreboard(conn)
+
+
+@app.get("/api/paper/shadow")
+def api_paper_shadow(conn=Depends(_db)) -> dict[str, Any]:
+    """Zero-capital outcomes for prep ranks #1, #2, and #3."""
+    return shadow_rank_report(conn)
 
 
 @app.get("/api/paper/sessions")

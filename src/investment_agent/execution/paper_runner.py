@@ -35,6 +35,11 @@ from investment_agent.execution.paper_ledger import (
     settle_due_cash,
     upsert_session_log,
 )
+from investment_agent.execution.paper_shadow import (
+    candidates_from_selection,
+    record_shadow_session,
+    shadow_rank_report,
+)
 from investment_agent.execution.paper_sim import (
     ENTRY_TYPE_OPENING_DRIVE,
     ENTRY_TYPE_STANDARD,
@@ -754,6 +759,15 @@ def run_paper_tick(
             )
         )
 
+    shadow = record_shadow_session(
+        conn,
+        session_date_et=day,
+        names=candidates_from_selection(primary_signal.get("selection")),
+        bars_for=_bars_for,
+        minute_bars_for=_minutes_for if use_minute_bars else None,
+        as_of_et=None if force_complete else as_of,
+    )
+
     # Idempotent PAPER audit once the gate arm reaches a true final status for the day
     gate_log = get_session_log(conn, day, ACCOUNT_GATE) or {}
     audit_id = None
@@ -791,6 +805,7 @@ def run_paper_tick(
         "scoreboard": paper_scoreboard(conn),
         "paper_audit_id": audit_id,
         "fill_mode": resolve_fill_mode(),
+        "shadow_ranks": shadow,
     }
 
 
@@ -814,5 +829,6 @@ def paper_status_payload(conn: sqlite3.Connection) -> dict[str, Any]:
             n: get_session_log(conn, day, n) for n in PAPER_ACCOUNTS
         },
         "scoreboard": paper_scoreboard(conn),
+        "shadow_ranks": shadow_rank_report(conn),
         "kill_switch_active": is_kill_switch_active(conn),
     }

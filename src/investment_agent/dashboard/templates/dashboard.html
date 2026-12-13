@@ -99,6 +99,12 @@
         <div class="auto-pnl-item"><span class="status-label">Scoreboard</span><strong id="paper-pass-flag">Not yet</strong></div>
       </section>
 
+      <section class="card auto-pnl-strip" id="shadow-rank-strip">
+        <div class="auto-pnl-item"><span class="status-label">Shadow #1</span><strong id="shadow-rank-1">—</strong></div>
+        <div class="auto-pnl-item"><span class="status-label">Shadow #2</span><strong id="shadow-rank-2">—</strong></div>
+        <div class="auto-pnl-item"><span class="status-label">Shadow #3</span><strong id="shadow-rank-3">—</strong></div>
+      </section>
+
       <section class="card" id="paper-tx-panel">
         <header class="panel-head">
           <h2>Paper transactions</h2>
@@ -1805,6 +1811,16 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       );
       setTxt("paper-window-fills", String(arm.fills ?? 0));
       setTxt("paper-pass-flag", sb.paper_pass ? "PASS" : "Not yet");
+      const shadowRanks = paper?.shadow_ranks?.by_rank || {};
+      [1, 2, 3].forEach((rank) => {
+        const row = shadowRanks[rank] || shadowRanks[String(rank)] || {};
+        const fills = Number(row.fills || 0);
+        const net = row.total_net_pnl;
+        setTxt(
+          `shadow-rank-${rank}`,
+          fills ? `${fills} fills · $${fmt(net)}` : "0 fills"
+        );
+      });
 
       // Status bar (automation-focused)
       setTxt("status-verdict-text", todayGate.status || paper?.execution_mode || "paper");
