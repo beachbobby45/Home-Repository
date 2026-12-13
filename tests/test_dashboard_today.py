@@ -72,8 +72,8 @@ def _fresh(**overrides):
 
 class FreshnessRuleTests(unittest.TestCase):
     def test_disk_version_matches_the_running_package(self) -> None:
-        self.assertEqual(__version__, "0.9.27")
-        self.assertEqual(read_code_version(), "0.9.27")
+        self.assertEqual(__version__, "0.9.28")
+        self.assertEqual(read_code_version(), "0.9.28")
         self.assertEqual(MIN_FILLS, 50)
 
     def test_market_hours_uses_a_15_minute_quote_limit(self) -> None:
@@ -433,6 +433,30 @@ class TodayViewTests(unittest.TestCase):
         self.assertTrue(all(row["why_no_fill"] == "propose_failed" for row in payload["picks"]))
         self.assertIn("No fill: propose_failed", payload["picks"][0]["why"])
         self.assertIn("43", payload["picks"][0]["why"])
+
+    def test_propose_failure_reason_shows_in_the_why_column(self) -> None:
+        day = "2026-12-09"
+        set_day_gate_mode(self.conn, "produce")
+        self._seed_market_facts()
+        self._seed_names(day, score=72, allow=True, bull=True, blocked=False)
+        reason = "CCL: Risk Engine: Reward:risk 1.34 below minimum 1.5"
+        upsert_session_log(
+            self.conn,
+            {
+                "session_date_et": day,
+                "account_name": ACCOUNT_GATE,
+                "status": "no_signal",
+                "scenario": "propose_failed",
+                "filled": False,
+                "detail": reason,
+            },
+        )
+        self._commit()
+        payload = build_today_view(self.conn, now=et(2026, 12, 9, 10, 30))
+        first = payload["picks"][0]
+        self.assertEqual(first["why_no_fill"], reason)
+        self.assertIn("Reward:risk 1.34", first["why"])
+        self.assertIn("Risk Engine", first["why"])
 
     def test_kill_switch_and_a_closed_market_are_no_trade(self) -> None:
         day = "2026-12-11"

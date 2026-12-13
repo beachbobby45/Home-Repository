@@ -222,6 +222,19 @@ def lot_daily_production(lot_size: float) -> float:
     return round(size * (TRADE_NET_TARGET_PCT / 100.0), 2)
 
 
+def position_notional(tradable_cash: float) -> float:
+    """Cash used to size one position: the tier lot, never spare cash above it.
+
+    A $14,889 account is the $10K tier. Sizing on all $14,889 spreads the $150
+    tier goal into about a 1.0% price move, under the 1.5 reward-to-risk floor.
+    The lot is $10,000, so the price target stays 1.50%.
+    """
+    cash = max(float(tradable_cash), 0.0)
+    if cash <= 0:
+        return 0.0
+    return min(cash, float(tier_threshold_for_equity(cash)))
+
+
 def tier_threshold_for_equity(
     equity: float,
     *,

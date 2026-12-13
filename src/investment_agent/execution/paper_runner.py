@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from investment_agent.account import get_day_gate_mode
 from investment_agent.backtest import _group_bars_by_date
+from investment_agent.execution.market_calendar import is_trading_day, next_trading_day
 from investment_agent.execution.armed_plan import (
     AllocationMode,
     ArmedPlan,
@@ -310,9 +311,11 @@ def _plan_signal(
             )
             if reused is not None:
                 return reused
+        reason = proposed.get("rejection_reason") or proposed.get("error")
         return {
             "ok": False,
-            "error": proposed.get("error"),
+            "error": reason,
+            "rejection_reason": proposed.get("rejection_reason") or reason,
             "session_date_et": session_date_et,
             "allocation_mode": (
                 allocation_mode.value
@@ -320,6 +323,7 @@ def _plan_signal(
                 else allocation_mode
             ),
             "selection": proposed.get("selection"),
+            "market_closed": bool(proposed.get("market_closed")),
         }
     plan = proposed["plan"]
     # Auto-arm for paper when ops slot free (no human veto in paper mode)
@@ -733,6 +737,28 @@ def run_paper_tick(
     if get_ledger_source(conn) != LEDGER_SOURCE_PAPER:
         set_ledger_source(conn, LEDGER_SOURCE_PAPER)
     day = (session_date_et or today_et_str())[:10]
+    try:
+        day_date = date.fromisoformat(day)
+    except ValueError:
+        day_date = None
+    if day_date is not None and not is_trading_day(day_date):
+        nxt = next_trading_day(day_date)
+        # Weekends and NYSE holidays get no pick and no session row.
+        # The next open session is the date a pick belongs to.
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "market_closed",
+            "session_date_et": day,
+            "next_trading_day": nxt.isoformat(),
+            "detail": (
+                f"Market closed on {day}. Picks target the next trading day "
+                f"{nxt.isoformat()}. No pick or session row was written."
+            ),
+            "signal": None,
+            "arms": [],
+            "balances": {n: get_paper_balance(conn, n) for n in PAPER_ACCOUNTS},
+        }
     settle_due_cash(conn, session_date_et=day)
 
     if is_kill_switch_active(conn):
@@ -823,7 +849,8 @@ def run_paper_tick(
                 "scenario": "propose_failed",
                 "filled": False,
                 "net_pnl": 0.0,
-                "detail": signal.get("error")
+                "detail": signal.get("rejection_reason")
+                or signal.get("error")
                 or (
                     "Waiting for morning prep / top pick"
                     if waiting

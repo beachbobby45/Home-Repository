@@ -38,8 +38,9 @@ def test_pullback_plan_needs_smaller_upside_move():
     assert plan["limit_buy_price"] < session_open
     assert plan["limit_sell_price"] < at_open["target_price"]
     assert move_from_open_pct < at_open["target_pct"]
-    assert plan["estimated_net_at_typical_high"] > at_open["net_at_target"]
-    assert plan["net_at_target"] >= 149.0
+    assert plan["estimated_net_at_typical_high"] > plan["net_at_target"]
+    assert plan["target_pct"] == 1.5
+    assert plan["stop_risk_dollars"] <= 50
 
 
 def test_simulate_pullback_no_fill_when_low_stays_above_limit():

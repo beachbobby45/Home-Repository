@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -18,9 +18,11 @@ from investment_agent.execution.armed_plan import (
     get_armed_plan_for_session,
     save_armed_plan,
 )
+from investment_agent.execution.market_calendar import is_trading_day, next_trading_day
 from investment_agent.execution.pdt_guard import can_open_day_trade
 from investment_agent.execution.tradable_now import TOP_N, select_best_tradable
 from investment_agent.broker.sync import latest_broker_balance
+from investment_agent.finance import position_notional
 from investment_agent.providers.yfinance_bars import get_intraday_bars
 from investment_agent.pullback_entry import LIMIT_FILL_DEADLINE_LABEL
 from investment_agent.trading_day import (
@@ -100,6 +102,66 @@ def _top_candidates_from_status(status: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _label_rejection(reason: str) -> str:
+    text = reason.strip()
+    low = text.lower()
+    if not text:
+        return ""
+    if "reward:risk" in low and not low.startswith("risk engine"):
+        return f"Risk Engine: {text}"
+    return text
+
+
+def describe_propose_failure(status: dict[str, Any] | None, skipped: list | None = None) -> str:
+    """Why a propose produced no order: the gate, the Risk Engine rule, the R:R."""
+    parts: list[str] = []
+    seen: set[str] = set()
+    rows: list[Any] = list(skipped or [])
+    payload = status or {}
+    rows.extend(payload.get("propose_skipped") or [])
+    rows.extend(payload.get("skipped_not_tradable") or [])
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ticker = str(row.get("ticker") or "").upper()
+        reason = _label_rejection(str(row.get("reason") or row.get("detail") or ""))
+        if not reason:
+            reason = str(row.get("verdict") or "").strip()
+        if not reason:
+            continue
+        text = f"{ticker}: {reason}" if ticker else reason
+        if text in seen:
+            continue
+        seen.add(text)
+        parts.append(text)
+    pick_risk = payload.get("pick_risk") or {}
+    if isinstance(pick_risk, dict):
+        for blocker in pick_risk.get("blockers") or []:
+            text = _label_rejection(str(blocker))
+            if text and text not in seen:
+                seen.add(text)
+                parts.append(text)
+    if not parts:
+        return ""
+    return "; ".join(parts[:4])
+
+
+def closed_market_message(session_date_et: str) -> str | None:
+    """None on a NYSE session. Otherwise the next trading day, and nothing is saved."""
+    try:
+        day = date.fromisoformat(session_date_et[:10])
+    except ValueError:
+        return None
+    if is_trading_day(day):
+        return None
+    nxt = next_trading_day(day)
+    return (
+        f"Market closed on {day.isoformat()}. "
+        f"Picks target the next trading day {nxt.isoformat()}. "
+        "No weekend or holiday pick or session row was written."
+    )
+
+
 def collect_propose_candidates(
     conn: sqlite3.Connection,
     *,
@@ -129,18 +191,22 @@ def collect_propose_candidates(
     today_net = compute_today_realized_net(conn, day)
     remaining = max(float(summary.daily_target) - today_net, 0)
     net_for_plan = remaining or float(summary.daily_target)
+    # Tier lot, not every dollar of cash. The plan prices 1.50% / 0.75% on that lot.
+    sizing_cash = position_notional(float(summary.tradable_cash or 0))
 
     # Paper soft scorer must see CAUTION names (complete pullback legs); only
     # NOT_TRADABLE is hard-dropped here. Panel top_pick stays GO-filtered above.
-    selected, _skipped = resolve_actionable_picks(
+    selected, skipped = resolve_actionable_picks(
         conn,
         quotes=quotes,
-        deploy=float(summary.tradable_cash or 0),
+        deploy=sizing_cash,
         net_target=net_for_plan,
         block_new_longs=bool(summary.block_new_longs),
         limit=limit,
         allow_caution=True,
     )
+    status = dict(status)
+    status["propose_skipped"] = list(skipped) + list(status.get("skipped_not_tradable") or [])
     if selected:
         return selected, status
     return from_status[:limit], status
@@ -168,6 +234,16 @@ def propose_armed_plan(
     overwrite the session's stored armed plan.
     """
     day = session_date_et or today_et_str()
+    closed = closed_market_message(day)
+    if closed:
+        return {
+            "ok": False,
+            "error": closed,
+            "rejection_reason": closed,
+            "session_date_et": day[:10],
+            "next_trading_day": next_trading_day(day[:10]).isoformat(),
+            "market_closed": True,
+        }
     if allocation_mode is None:
         mode = get_allocation_mode(conn)
     elif isinstance(allocation_mode, AllocationMode):
@@ -204,7 +280,7 @@ def propose_armed_plan(
     equity = resolve_equity_for_pdt(conn)
     pdt = can_open_day_trade(conn, equity=equity, session_date=day)
     summary = build_dashboard_summary(conn)
-    deploy_fallback = float(summary.tradable_cash or 0)
+    deploy_fallback = position_notional(float(summary.tradable_cash or 0))
 
     selection_audit: dict[str, Any] | None = None
     leg: ArmedLeg | None = None
@@ -215,7 +291,12 @@ def propose_armed_plan(
         pick = status.get("top_pick") or {}
         leg = _leg_from_pick(pick, rank=1, deploy_fallback=deploy_fallback)
         if leg is None:
-            return {"ok": False, "error": "No top pick available to propose"}
+            reason = describe_propose_failure(status)
+            return {
+                "ok": False,
+                "error": reason or "No top pick available to propose",
+                "rejection_reason": reason or None,
+            }
         selection_audit = {
             "mode": mode.value,
             "reason": f"single_top1 → {leg.ticker}",
@@ -226,7 +307,12 @@ def propose_armed_plan(
         # best_tradable_top3
         candidates, status = collect_propose_candidates(conn, session_date_et=day, limit=TOP_N)
         if not candidates:
-            return {"ok": False, "error": "No top pick available to propose"}
+            reason = describe_propose_failure(status)
+            return {
+                "ok": False,
+                "error": reason or "No top pick available to propose",
+                "rejection_reason": reason or None,
+            }
 
         bars_map: dict[str, list[dict]] = dict(bars_5m_by_ticker or {})
         daily_map: dict[str, list[dict]] = dict(daily_by_ticker or {})
@@ -252,9 +338,11 @@ def propose_armed_plan(
             # Fall back to first candidate with complete levels (soft path never empty if candidates ok)
             leg = _leg_from_pick(candidates[0], rank=1, deploy_fallback=deploy_fallback)
             if leg is None:
+                reason = describe_propose_failure(status) or selection.reason
                 return {
                     "ok": False,
-                    "error": selection.reason or "No tradeable signal among top-3",
+                    "error": reason or "No tradeable signal among top-3",
+                    "rejection_reason": reason or None,
                 }
         else:
             w = selection.winner
