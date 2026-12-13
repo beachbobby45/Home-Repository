@@ -145,14 +145,14 @@ def _classify_price_alert(
         return (
             "TARGET_HIT",
             f"Target +{TARGET_PCT}% hit — ${current:.2f} ≥ ${target:.2f} "
-            f"(P&L {pct:+.2f}%). Consider taking profit in E*TRADE.",
+            f"(P&L {pct:+.2f}%). Consider taking profit on paper or in Robinhood.",
         )
 
     if state in ("in_trade", "alert", "eod") and current <= stop:
         return (
             "STOP_HIT",
             f"Stop −{STOP_PCT}% hit — ${current:.2f} ≤ ${stop:.2f} "
-            f"(P&L {pct:+.2f}%). Review exit in E*TRADE.",
+            f"(P&L {pct:+.2f}%). Review the exit on paper or in Robinhood.",
         )
 
     if state == "in_trade" and eod:

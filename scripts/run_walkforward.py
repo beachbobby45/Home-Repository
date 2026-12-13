@@ -22,6 +22,7 @@ from investment_agent.close_report import build_ranked_top20_for_date  # noqa: E
 from investment_agent.db import connect, init_db  # noqa: E402
 from investment_agent.period_screener import list_trading_dates  # noqa: E402
 from investment_agent.pullback_entry import compute_pullback_trade_plan  # noqa: E402
+from investment_agent.dashboard.readouts import persist_walkforward_report  # noqa: E402
 from investment_agent.walkforward import (  # noqa: E402
     fetch_session_bars,
     replay_names,
@@ -73,7 +74,10 @@ def main() -> int:
                     lambda ticker, session, _day=day: fetch_session_bars(ticker, session),
                 )
             )
-        print(json.dumps(summarize_replay(rows), indent=2))
+        summary = summarize_replay(rows)
+        persist_walkforward_report(conn, summary)
+        conn.commit()
+        print(json.dumps(summary, indent=2))
     finally:
         conn.close()
     return 0

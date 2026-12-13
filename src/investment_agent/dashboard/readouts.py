@@ -449,3 +449,394 @@ def paper_end_2026(conn: sqlite3.Connection) -> dict[str, Any]:
             "It does not transfer to 2027 Begin, which stays $15,000."
         ),
     }
+
+
+WALKFORWARD_REPORT_KEY = "paper_walkforward_report"
+WALKFORWARD_COMMAND = (
+    "PYTHONPATH=src python3 scripts/run_walkforward.py --since 2026-10-20"
+)
+
+
+def cap_limited_max_win(
+    *,
+    entry: float | None = None,
+    stop: float | None = None,
+    target: float | None = None,
+    daily_goal: float | None = None,
+) -> dict[str, Any]:
+    """Dollar win the $50 stop-risk cap allows. Does not change the cap.
+
+    At a 1.50% target and a 0.75% stop the reward is twice the risk, so the
+    structural ceiling is $100 before whole-share rounding.
+    """
+    from investment_agent.strategy import (
+        MAX_STOP_RISK_DOLLARS,
+        STOP_PCT,
+        TARGET_PCT,
+        max_shares_for_stop_risk,
+    )
+
+    cap = float(MAX_STOP_RISK_DOLLARS)
+    shares: int | None = None
+    if entry is not None and float(entry) > 0:
+        shares = max_shares_for_stop_risk(
+            float(entry),
+            stop=None if stop is None else float(stop),
+        )
+        sell = float(target) if target is not None else float(entry) * (1.0 + TARGET_PCT / 100.0)
+        max_win = round(shares * max(sell - float(entry), 0.0), 2)
+    else:
+        max_win = round(cap * (TARGET_PCT / STOP_PCT), 2)
+    goal = None if daily_goal is None else float(daily_goal)
+    unreachable = goal is not None and max_win + 1e-9 < goal
+    label = f"Max win ≈ ${max_win:,.2f} (stop-risk cap ${cap:.0f})"
+    return {
+        "shares_at_cap": shares,
+        "max_win": max_win,
+        "stop_risk_cap": cap,
+        "daily_goal": goal,
+        "goal_unreachable": unreachable,
+        "label": label,
+        "flag": (
+            None
+            if goal is None or not unreachable
+            else f"${goal:,.2f} is unreachable under the cap."
+        ),
+    }
+
+
+def persist_walkforward_report(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:
+    """Save a walk-forward summary. The review GET only reads it."""
+    compact = {k: v for k, v in summary.items() if k != "rows"}
+    compact["saved"] = True
+    set_setting(conn, WALKFORWARD_REPORT_KEY, json.dumps(compact, default=str))
+
+
+def walkforward_report(conn: sqlite3.Connection) -> dict[str, Any]:
+    raw = get_setting(conn, WALKFORWARD_REPORT_KEY, "")
+    if not raw:
+        return {
+            "ok": True,
+            "available": False,
+            "status": "not run yet",
+            "command": WALKFORWARD_COMMAND,
+            "note": "No walk-forward report is stored yet.",
+        }
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict):
+        return {
+            "ok": True,
+            "available": False,
+            "status": "not run yet",
+            "command": WALKFORWARD_COMMAND,
+            "note": "The stored walk-forward report could not be read.",
+        }
+    data["ok"] = True
+    data["available"] = True
+    data["status"] = "stored"
+    data["command"] = WALKFORWARD_COMMAND
+    return data
+
+
+def _json_obj(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _rank_names(conn: sqlite3.Connection, day: str) -> list[str]:
+    rows = _rows(
+        conn,
+        "SELECT ranked_json FROM rank_snapshots WHERE snapshot_date = ?",
+        (day,),
+    )
+    if not rows:
+        return []
+    try:
+        ranked = json.loads(rows[0]["ranked_json"])
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(ranked, list):
+        return []
+    names = []
+    for item in ranked:
+        if isinstance(item, dict) and item.get("ticker"):
+            names.append(str(item["ticker"]).upper())
+    return names
+
+
+def why_no_fill(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, Any]:
+    """Display reason for an unfilled paper session. Does not rewrite the log."""
+    from datetime import date
+
+    from investment_agent.execution.market_calendar import is_trading_day
+
+    scenario = str(row.get("scenario") or "")
+    detail = str(row.get("detail") or "")
+    status = str(row.get("status") or "")
+    exit_reason = str(row.get("exit_reason") or "")
+    day = str(row.get("session_date_et") or "")[:10]
+    out = {
+        "filled": bool(row.get("filled")),
+        "stored_scenario": scenario or None,
+        "stored_status": status or None,
+        "stored_detail": detail or None,
+        "why_no_fill": None,
+        "why_no_fill_note": None,
+    }
+    if out["filled"]:
+        return out
+    try:
+        closed = bool(day) and not is_trading_day(date.fromisoformat(day))
+    except ValueError:
+        closed = False
+    if closed:
+        out["why_no_fill"] = "market closed"
+        out["why_no_fill_note"] = "Weekend or NYSE holiday. The session log was not changed."
+        return out
+    blob = " ".join([status, scenario, exit_reason, detail]).lower()
+    if "propose_failed" in blob or "no top pick" in blob or scenario == "no_top_pick":
+        names = _rank_names(conn, day)
+        ticker = str(row.get("ticker") or "").upper()
+        if ticker and ticker not in names:
+            names = [ticker, *names]
+        note = None
+        if names:
+            said = detail or scenario or "propose_failed"
+            note = (
+                f"Log says {said}. Rank snapshot lists {', '.join(names[:3])}. "
+                "The session log was not rewritten."
+            )
+        out["why_no_fill"] = "propose_failed"
+        out["why_no_fill_note"] = note
+        return out
+    if "gate_blocked" in blob or status == "skipped_gate" or "allow_trade=false" in blob:
+        out["why_no_fill"] = "gate blocked"
+        out["why_no_fill_note"] = detail or None
+        return out
+    if any(token in blob for token in ("daily_loss_halt", "weekly_loss_halt", "skipped_halt", "risk reject")):
+        out["why_no_fill"] = "risk reject"
+        out["why_no_fill_note"] = detail or None
+        return out
+    if any(token in blob for token in ("no_fill_by_1130", "no_fill_opening_drive", "deadline")):
+        out["why_no_fill"] = "deadline passed"
+        out["why_no_fill_note"] = detail or None
+        return out
+    if "waiting_for_fill" in blob or "not touched" in blob or "not traded through" in blob:
+        out["why_no_fill"] = "limit not reached"
+        out["why_no_fill_note"] = detail or None
+        return out
+    out["why_no_fill"] = scenario or status or "—"
+    out["why_no_fill_note"] = detail or None
+    return out
+
+
+def annotate_session_row(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, Any]:
+    annotated = dict(row)
+    annotated.update(why_no_fill(conn, row))
+    return annotated
+
+
+def _latest_eval_day(conn: sqlite3.Connection) -> str | None:
+    for sql in (
+        "SELECT session_date_et FROM market_activity_evaluations ORDER BY captured_at DESC LIMIT 1",
+        "SELECT session_date_et FROM confirmation_evaluations ORDER BY captured_at DESC LIMIT 1",
+        "SELECT session_date_et FROM armed_plans ORDER BY session_date_et DESC LIMIT 1",
+    ):
+        found = _rows(conn, sql)
+        if found and found[0]["session_date_et"]:
+            return str(found[0]["session_date_et"])[:10]
+    return None
+
+
+def top3_why(conn: sqlite3.Connection, *, session_date: str | None = None) -> dict[str, Any]:
+    """Top-3 gates and the pick automation recorded. Stored rows only."""
+    day = (session_date or _latest_eval_day(conn) or "")[:10]
+    if not day:
+        return {
+            "ok": True,
+            "available": False,
+            "status": "no stored picks",
+            "session_date_et": None,
+            "rows": [],
+            "selected": None,
+            "all_day_blocked": False,
+        }
+    ma_rows = _rows(
+        conn,
+        """
+        SELECT score, band, allow_trade, summary
+        FROM market_activity_evaluations
+        WHERE session_date_et = ?
+        ORDER BY captured_at DESC LIMIT 1
+        """,
+        (day,),
+    )
+    market = None
+    if ma_rows:
+        market = {
+            "score": int(ma_rows[0]["score"]),
+            "band": ma_rows[0]["band"],
+            "allow_trade": bool(ma_rows[0]["allow_trade"]),
+            "summary": ma_rows[0]["summary"],
+        }
+    confirmations: dict[int, dict[str, Any]] = {}
+    for row in _rows(
+        conn,
+        """
+        SELECT ticker, rank, score, passes, blocked_by_day, summary, components_json, captured_at
+        FROM confirmation_evaluations
+        WHERE session_date_et = ?
+        ORDER BY captured_at DESC
+        """,
+        (day,),
+    ):
+        rank = int(row["rank"])
+        if rank not in confirmations:
+            confirmations[rank] = {
+                "ticker": str(row["ticker"]).upper(),
+                "rank": rank,
+                "confirmation_score": int(row["score"]),
+                "confirmation_passes": bool(row["passes"]),
+                "blocked_by_day": bool(row["blocked_by_day"]),
+                "summary": row["summary"],
+                "components": _json_obj(row["components_json"]),
+            }
+    proposals: dict[str, dict[str, Any]] = {}
+    for row in _rows(
+        conn,
+        """
+        SELECT ticker, opportunity_score, factor_scores_json
+        FROM trade_proposals
+        WHERE session_date_et = ?
+        ORDER BY opportunity_score DESC
+        """,
+        (day,),
+    ):
+        ticker = str(row["ticker"]).upper()
+        if ticker not in proposals:
+            proposals[ticker] = {
+                "opportunity_score": row["opportunity_score"],
+                "factor_scores": _json_obj(row["factor_scores_json"]),
+            }
+    plan_row = _rows(
+        conn,
+        """
+        SELECT notes, payload_json, allow_trade, ma_score, status
+        FROM armed_plans
+        WHERE session_date_et = ?
+        ORDER BY updated_at DESC LIMIT 1
+        """,
+        (day,),
+    )
+    selection = None
+    notes = None
+    if plan_row:
+        payload = _json_obj(plan_row[0]["payload_json"])
+        selection = payload.get("selection_audit") if isinstance(payload.get("selection_audit"), dict) else None
+        notes = plan_row[0]["notes"] or (selection or {}).get("reason")
+    scored = {}
+    if selection:
+        for item in selection.get("scored") or []:
+            if isinstance(item, dict) and item.get("ticker"):
+                scored[str(item["ticker"]).upper()] = item
+    if confirmations:
+        ranks = sorted(confirmations)[:3]
+    else:
+        ranks = scored_rank(scored)[:3]
+    day_blocked = bool(market and not market["allow_trade"])
+    rows_out = []
+    for rank in ranks:
+        conf = confirmations.get(rank) or {}
+        ticker = conf.get("ticker") or _ticker_at_rank(scored, rank)
+        opp = proposals.get(ticker or "") or {}
+        score_row = scored.get(ticker or "") or {}
+        blocked = bool(conf.get("blocked_by_day")) or day_blocked
+        ma_pass = None if market is None else bool(market["allow_trade"]) and not blocked
+        conf_pass = None if "confirmation_passes" not in conf else bool(conf["confirmation_passes"]) and not blocked
+        rows_out.append(
+            {
+                "rank": rank,
+                "ticker": ticker,
+                "opportunity_score": opp.get("opportunity_score"),
+                "factor_scores": opp.get("factor_scores") or None,
+                "best_tradable_score": score_row.get("composite"),
+                "gates": {
+                    "market_activity": {
+                        "result": "—" if ma_pass is None else ("PASS" if ma_pass else "FAIL"),
+                        "detail": None if market is None else f"Market Activity {market['score']}",
+                    },
+                    "confirmation": {
+                        "result": "—" if conf_pass is None else ("PASS" if conf_pass else "FAIL"),
+                        "detail": (
+                            None
+                            if conf.get("confirmation_score") is None
+                            else f"score {conf.get('confirmation_score')}"
+                        ),
+                    },
+                    "tradability": {
+                        "result": "FAIL" if blocked else "—",
+                        "detail": "day blocked" if blocked else "not stored on this snapshot",
+                    },
+                    "risk": {
+                        "result": "—",
+                        "detail": "not stored on this snapshot",
+                    },
+                },
+                "blocked_by_day": blocked,
+            }
+        )
+    named = [row for row in rows_out if row.get("ticker")]
+    all_blocked = bool(named) and all(row["blocked_by_day"] for row in named) and day_blocked
+    winner = (selection or {}).get("winner") if selection else None
+    selected_ticker = None
+    if isinstance(winner, dict) and winner.get("ticker") and not all_blocked:
+        selected_ticker = str(winner["ticker"]).upper()
+    why = notes
+    if all_blocked and market:
+        tickers = ", ".join(row["ticker"] for row in named if row.get("ticker"))
+        why = (
+            f"All three are day-blocked ({tickers}). "
+            f"Market Activity {market['score']} does not allow a trade."
+        )
+        selected_ticker = None
+    return {
+        "ok": True,
+        "available": bool(named or market or notes),
+        "status": "day blocked" if all_blocked else ("stored" if named or notes else "no stored picks"),
+        "session_date_et": day,
+        "market_activity": market,
+        "all_day_blocked": all_blocked,
+        "selected_ticker": selected_ticker,
+        "why": why,
+        "rows": rows_out,
+    }
+
+
+def scored_rank(scored: dict[str, dict[str, Any]]) -> list[int]:
+    ranks = []
+    for item in scored.values():
+        try:
+            ranks.append(int(item.get("rank") or 0))
+        except (TypeError, ValueError):
+            continue
+    return sorted(rank for rank in ranks if rank > 0)
+
+
+def _ticker_at_rank(scored: dict[str, dict[str, Any]], rank: int) -> str | None:
+    for ticker, item in scored.items():
+        try:
+            if int(item.get("rank") or 0) == rank:
+                return ticker
+        except (TypeError, ValueError):
+            continue
+    return None

@@ -105,7 +105,7 @@ def build_analysis_card(
         f"Entry ~${last_quote:.2f} → sell ${target:.2f} (+{target_pct:.2f}% / ${target_net:.0f} net/day), "
         f"stop −{STOP_PCT}% ${stop:.2f}. "
         f"Size ${suggested_size:,.0f} (min of cap and tradable cash). "
-        f"Execute in E*TRADE; log fill in journal."
+        f"Execute on paper or in Robinhood; log the fill in the journal."
     )
 
     return AnalysisCard(

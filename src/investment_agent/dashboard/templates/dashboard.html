@@ -6,7 +6,7 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Investment Agent</title>
-  <link rel="stylesheet" href="/static/style.css?v=0.9.25" />
+  <link rel="stylesheet" href="/static/style.css?v={{ app_version }}" />
 </head>
 <body>
   <header class="app-header">
@@ -115,6 +115,14 @@
         <div class="readout-body">Loading…</div>
       </section>
 
+      <section class="card readout-card" id="top3-why-panel">
+        <header class="panel-head">
+          <h2>Why these three</h2>
+          <p class="brief">Stored scores and gates. A day-blocked book stays visible.</p>
+        </header>
+        <div class="readout-body">Loading…</div>
+      </section>
+
       <section class="card readout-card" id="random-control-strip">
         <header class="panel-head">
           <h2>Strategy vs random control</h2>
@@ -131,9 +139,9 @@
         <div class="table-wrap">
           <table class="data-table" id="paper-tx-table">
             <thead><tr>
-              <th>Date</th><th>Book</th><th>Ticker</th><th>Status</th><th>Exit</th><th>Net</th><th>Detail</th>
+              <th>Date</th><th>Book</th><th>Ticker</th><th>Status</th><th>Exit</th><th>Why no fill</th><th>Net</th><th>Detail</th>
             </tr></thead>
-            <tbody id="paper-tx-body"><tr><td colspan="7" class="empty">No paper sessions yet — first trading day is Mon Oct 20.</td></tr></tbody>
+            <tbody id="paper-tx-body"><tr><td colspan="8" class="empty">No paper sessions yet — first trading day is Mon Oct 20.</td></tr></tbody>
           </table>
         </div>
       </section>
@@ -439,6 +447,16 @@
         </div>
       </section>
 
+      <section class="view-section" id="walkforward-section">
+        <header class="view-head">
+          <h2>Walk-forward replay</h2>
+          <p class="brief">Point-in-time measurement. It does not change any threshold.</p>
+        </header>
+        <div class="card readout-card">
+          <div id="walkforward-body" class="readout-body">Loading…</div>
+        </div>
+      </section>
+
       <section class="view-section">
         <header class="view-head"><h2>Learning report</h2></header>
         <div class="actions">
@@ -724,7 +742,7 @@
             Produce: v1 paper calibration — entries allowed when MA ≥50; confirmation on #1 still required; bull gate not required.
           </p>
           <div class="journal-day-log-actions">
-            <span class="brief journal-day-log-label">Daily attendance (September paper):</span>
+            <span class="brief journal-day-log-label">Daily attendance:</span>
             <button class="btn secondary btn-sm" type="button" id="log-no-trade-day">Log NO TRADE day</button>
             <button class="btn secondary btn-sm" type="button" id="log-pass-day">Trade day — no entry</button>
             <button class="btn secondary btn-sm" type="button" id="log-check-in">Checked in</button>
@@ -750,7 +768,7 @@
             <div><label for="t-fee">Fee</label><input id="t-fee" type="number" step="0.01" min="0" placeholder="7" /></div>
             <div><label for="t-date">Date (PT)</label><input id="t-date" type="date" required /></div>
             <div><label for="t-time" id="t-time-label">Time (PT)</label><input id="t-time" type="time" step="1" required /></div>
-            <div><label for="t-notes">Notes</label><input id="t-notes" placeholder="E*TRADE fill" /></div>
+            <div><label for="t-notes">Notes</label><input id="t-notes" placeholder="Robinhood or paper fill" /></div>
           </div><button class="btn" type="submit">Log trade</button></form>
         </div>
         <div class="card table-card"><table><thead><tr>
@@ -829,7 +847,7 @@
         <div class="card setup-version-card">
           <h3>App version</h3>
           <p class="setup-version-running"><strong>Running:</strong> <span id="setup-version-text">Loading…</span></p>
-          <p class="brief">Latest release: <strong>v0.9.15 · plan 2026 paper + 2027 $15k seed</strong> (2026 = gate P&amp;L; 2027 Begin = $15k exactly)</p>
+          <p class="brief">Latest release: <strong id="setup-latest-release">v{{ app_version }} · {{ app_release }}</strong></p>
           <p class="brief setup-version-help" id="setup-version-help"></p>
           <ul class="setup-workflow-list brief">
             <li><strong>Mac desktop app (recommended)</strong> — Finder → <code>Home-Repository/scripts/</code> → double-click <strong>Install Desktop App.command</strong> once. Puts <strong>AI Investment Agent</strong> on your Desktop with buttons for Update, Morning Prep, Refresh Live, and End of Day.</li>
@@ -875,7 +893,7 @@ PYTHONPATH=src python3 scripts/manage_watchlist.py load-preset sp500</pre>
           <pre class="setup-terminal" tabindex="0">cd ~/Home-Repository
 ./scripts/run_end_of_day_mac.sh</pre>
 
-          <p class="setup-terminal-label"><strong>Morning precheck</strong> — candidates for Trade tab</p>
+          <p class="setup-terminal-label"><strong>Morning precheck</strong> — candidates for the Ops tab</p>
           <pre class="setup-terminal" tabindex="0">cd ~/Home-Repository
 ./scripts/run_morning_prep_mac.sh</pre>
 
@@ -928,41 +946,50 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         if (el && v?.version) el.textContent = `v${v.version} · ${v.release || ""}`.trim();
         const setupVer = document.getElementById("setup-version-text");
         const setupHelp = document.getElementById("setup-version-help");
+        const latest = document.getElementById("setup-latest-release");
+        if (latest && v?.label) latest.textContent = v.label;
         if (setupVer && v?.version) {
           setupVer.textContent = v.label || `v${v.version} · ${v.release || ""}`;
           if (setupHelp) {
-            if (v.version === "0.9.25") {
-              setupHelp.textContent =
-                "You are on v0.9.25 — Ops and Account show stored vs honest paper P&L, the go-live checklist, settled cash, and the random-control strip. Hard-refresh (Cmd+Shift+R).";
-              setupHelp.className = "brief setup-version-help setup-version-ok";
-            } else if (["0.9.15", "0.9.14", "0.9.13", "0.9.12", "0.9.11", "0.9.10", "0.9.9", "0.9.8", "0.9.7", "0.9.6", "0.9.5", "0.9.4", "0.9.3"].includes(v.version)) {
-              setupHelp.textContent =
-                v.version === "0.9.15"
-                  ? "You are on v0.9.15 — Plan row 2026 = gate paper P&L; 2027 Begin = $15,000 exactly (paper does not carry). Hard-refresh (Cmd+Shift+R)."
-                  : v.version === "0.9.14"
-                  ? "You are on v0.9.14 — Plan starts 2027 at exactly $15,000 (fresh seed; Dec paper equity does not transfer). Hard-refresh (Cmd+Shift+R) if Plan still shows 2026 $5k."
-                  : v.version === "0.9.13"
-                  ? "You are on v0.9.13 — Ops paper polls stay light; trading-day status is cached ~45s so the UI is less sticky."
-                  : v.version === "0.9.12"
-                  ? "You are on v0.9.12 — early day-gate NO is 'not yet' and rechecks until 12:30 ET (same cadence as the paper worker)."
-                  : v.version === "0.9.11"
-                  ? "You are on v0.9.11 — Ops paper strip/table auto-refreshes on the dashboard poll (no hard-reload needed after fills)."
-                  : v.version === "0.9.10"
-                  ? "You are on v0.9.10 — paper waits for 5m bars before finalizing (no early no_5m_bars burn). Hard-refresh (Cmd+Shift+R)."
-                  : v.version === "0.9.9"
-                  ? "You are on v0.9.9 — v1 paper calibration (produce MA≥50, 12:30 ET fill, RH $0 fees). Hard-refresh (Cmd+Shift+R) if Trade still shows 11:30 / MA≥55."
-                  : "You are on the current release (Plan = one funded path: Begin → Remaining by calendar year). Hard-refresh (Cmd+Shift+R) if Plan still shows Year 1 / $15K.";
-              setupHelp.className = "brief setup-version-help setup-version-ok";
-            } else {
-              setupHelp.textContent = "Your dashboard is behind. Double-click Update and Open Dashboard.command in Finder (no Terminal typing).";
-              setupHelp.className = "brief setup-version-help setup-version-warn";
-            }
+            setupHelp.textContent = `You are on v${v.version}. Hard-refresh (Cmd+Shift+R) if a panel looks stale.`;
+            setupHelp.className = "brief setup-version-help setup-version-ok";
           }
         }
       })
       .catch(() => {});
 
     const fmt = (n) => n == null ? "—" : Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+    function capCeiling(entry, stop, target) {
+      const cap = 50;
+      const structural = 100;
+      const buy = Number(entry);
+      const stopPx = Number(stop);
+      if (!(buy > 0) || !(stopPx >= 0) || !(buy > stopPx)) {
+        return { maxWin: structural, shares: null, label: "Max win ≈ $100.00 (stop-risk cap $50)" };
+      }
+      const shares = Math.floor(cap / (buy - stopPx));
+      const sell = target != null && target !== "" ? Number(target) : buy * 1.015;
+      const maxWin = Math.round(shares * Math.max(sell - buy, 0) * 100) / 100;
+      return {
+        maxWin,
+        shares,
+        label: `Max win ≈ $${fmt(maxWin)} (stop-risk cap $50)`,
+      };
+    }
+
+    function mentionsTradeTarget(text) {
+      const s = String(text || "");
+      return s.includes("/trade") || s.includes("$225") || s.includes("$150");
+    }
+
+    function capSentence(goal, entry, stop, target) {
+      const ceiling = capCeiling(entry, stop, target);
+      if (goal != null && Number(goal) > ceiling.maxWin + 0.009) {
+        return `${ceiling.label}. $${fmt(goal)} is unreachable under the cap.`;
+      }
+      return `${ceiling.label}.`;
+    }
     const fmtPct = (n) => n == null ? "—" : Number(n).toFixed(4) + "%";
     const PT = "America/Los_Angeles";
 
@@ -1195,7 +1222,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       // Thesis includes entry/sell from last screener ingest — strip so we don't duplicate live prices.
       return thesis
         .replace(/Entry ~\$[\d.]+ → sell \$[\d.]+ \([^)]+\), stop −[\d.]+% \$[\d.]+\.\s*/i, "")
-        .replace(/\s*Execute in E\*TRADE; log fill in journal\./i, "")
+        .replace(/\s*Execute in E\*TRADE; log fill in journal\./i, " Execute on paper or in Robinhood; log the fill in the journal.")
         .trim();
     }
 
@@ -1340,6 +1367,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
             <span>Limit sell $${fmt(netGoal)} net</span><strong>$${fmt(limitSell)}</strong>
             <span class="brief">+${pick.target_pct != null ? Number(pick.target_pct).toFixed(2) : "—"}% · +$${fmt(pick.net_at_target)}</span>
           </div>
+          <div class="pick-price-row brief">${capSentence(netGoal, limitBuy, pick.stop_price, limitSell)}</div>
         </div>
         ${trad.max_net_at_day_high != null ? `<div class="pick-day-high brief">Day high so far → ~$${fmt(trad.max_net_at_day_high)} net from limit entry</div>` : ""}
         ${renderExtendedSession(pick.extended_session, pick, td)}
@@ -1398,7 +1426,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       const limitSell = pick.limit_sell_price ?? pick.target_price;
       const netGoal = pick.net_target ?? td.daily_target;
       document.getElementById("trade-math-goal").textContent =
-        `(Limit entry · $${fmt(netGoal)} net · RH $0 commission · cancel if not filled by ${pick.limit_fill_deadline_et || "12:30 ET"})`;
+        `(Limit entry · $${fmt(netGoal)} net · RH $0 commission · cancel if not filled by ${pick.limit_fill_deadline_et || "12:30 ET"} · ${capSentence(netGoal, limitBuy, pick.stop_price, limitSell)})`;
       document.getElementById("math-buy").textContent = "$" + fmt(limitBuy);
       document.getElementById("math-shares").textContent =
         `${pick.recommended_shares ?? "—"} shares · deploy $${fmt(pick.suggested_size)}`;
@@ -1406,7 +1434,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (limitNote) {
         limitNote.textContent = pick.session_open != null
           ? `Open $${fmt(pick.session_open)} · pullback −${pick.pullback_pct ?? "—"}%`
-          : "Place as limit order in E*TRADE";
+          : "Place as a paper limit. Live orders wait for Robinhood.";
       }
       document.getElementById("math-stop").textContent = "$" + fmt(pick.stop_price);
       document.getElementById("math-stop-net").textContent =
@@ -1787,7 +1815,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (tierEl) tierEl.textContent = cb.structure_label || "—";
       if (dailyTierEl) {
         dailyTierEl.textContent = cb.daily_production_target != null
-          ? `$${fmt(cb.daily_production_target)}/trade · ${cb.weekly_opportunities || 3}× wins/wk → $${fmt(cb.weekly_production_target)}/wk`
+          ? `$${fmt(cb.daily_production_target)}/trade · ${cb.weekly_opportunities || 3}× wins/wk → $${fmt(cb.weekly_production_target)}/wk. ${capSentence(cb.daily_production_target)}`
           : "—";
       }
       const wSign = (cb.weekly_realized_net ?? 0) >= 0 ? "+" : "";
@@ -1928,27 +1956,33 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (!body) return;
       if (!sessions?.length) {
         body.innerHTML =
-          '<tr><td colspan="7" class="empty">No paper sessions yet — first trading day Mon Oct 20.</td></tr>';
+          '<tr><td colspan="8" class="empty">No paper sessions yet — first trading day Mon Oct 20.</td></tr>';
         return;
       }
-      body.innerHTML = sessions.map((r) => `
+      body.innerHTML = sessions.map((r) => {
+        const why = r.filled ? "—" : (r.why_no_fill || r.scenario || "—");
+        const whyNote = !r.filled && r.why_no_fill_note ? `<div class="brief">${r.why_no_fill_note}</div>` : "";
+        return `
         <tr>
           <td>${r.session_date_et || "—"}</td>
           <td>${r.account_name || "—"}</td>
           <td><strong>${r.ticker || "—"}</strong></td>
           <td>${r.status || "—"}</td>
           <td>${r.exit_reason || r.scenario || "—"}</td>
+          <td>${why}${whyNote}</td>
           <td>${r.net_pnl != null ? "$" + fmt(r.net_pnl) : "—"}</td>
           <td class="brief">${r.detail || ""}</td>
-        </tr>
-      `).join("");
+        </tr>`;
+      }).join("");
     }
 
     function moneySigned(n) {
       if (n == null || n === "") return "—";
       const v = Number(n);
-      const sign = v > 0 ? "+" : "";
-      return `${sign}$${fmt(v)}`;
+      const abs = fmt(Math.abs(v));
+      if (v > 0) return `+$${abs}`;
+      if (v < 0) return `-$${abs}`;
+      return `$${abs}`;
     }
 
     function fillLine(block) {
@@ -2051,6 +2085,89 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       }
     }
 
+    function gateCell(gate) {
+      if (!gate) return "—";
+      const flag = gate.result && gate.result !== "—"
+        ? `<span class="readout-flag ${gate.result === "PASS" ? "pass" : "fail"}">${gate.result}</span>`
+        : "—";
+      return `${flag} ${gate.detail || ""}`.trim();
+    }
+
+    function renderTop3Why(data) {
+      const body = document.querySelector("#top3-why-panel .readout-body");
+      if (!body) return;
+      if (!data?.available) {
+        body.innerHTML = "<p class='empty'>No stored top-3 snapshot yet.</p>";
+        return;
+      }
+      const rows = data.rows || [];
+      const selected = data.all_day_blocked
+        ? "Automation did not select a pick."
+        : (data.selected_ticker ? `Selected ${data.selected_ticker}` : "No selection stored.");
+      body.innerHTML = `
+        <p class="brief">${data.session_date_et || ""} · ${selected}</p>
+        <p class="brief">${data.why || ""}</p>
+        <table class="data-table readout-table"><thead><tr>
+          <th>#</th><th>Ticker</th><th>Opportunity</th><th>Best tradable</th>
+          <th>Market Activity</th><th>Confirmation</th><th>Tradability</th><th>Risk</th>
+        </tr></thead><tbody>
+          ${rows.map((row) => {
+            const factors = row.factor_scores
+              ? Object.entries(row.factor_scores).map(([k, v]) => `${k} ${v}`).join(", ")
+              : "";
+            const opp = row.opportunity_score != null ? Number(row.opportunity_score).toFixed(1) : "—";
+            const best = row.best_tradable_score != null ? Number(row.best_tradable_score).toFixed(3) : "—";
+            return `<tr>
+              <td>${row.rank}</td>
+              <td><strong>${row.ticker || "—"}</strong></td>
+              <td>${opp}${factors ? `<div class="brief">${factors}</div>` : ""}</td>
+              <td>${best}</td>
+              <td>${gateCell(row.gates?.market_activity)}</td>
+              <td>${gateCell(row.gates?.confirmation)}</td>
+              <td>${gateCell(row.gates?.tradability)}</td>
+              <td>${gateCell(row.gates?.risk)}</td>
+            </tr>`;
+          }).join("")}
+        </tbody></table>`;
+    }
+
+    function renderWalkforward(data) {
+      const body = document.getElementById("walkforward-body");
+      if (!body) return;
+      if (!data?.available) {
+        body.innerHTML = `<p class="empty">not run yet</p><pre class="setup-terminal">${data?.command || ""}</pre>`;
+        return;
+      }
+      const overall = data.overall || {};
+      body.innerHTML = `
+        <div class="auto-pnl-strip readout-strip">
+          <div class="auto-pnl-item"><span class="status-label">Fills</span><strong>${overall.fills ?? "—"}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Win rate</span><strong>${overall.win_rate == null ? "—" : (overall.win_rate * 100).toFixed(1) + "%"}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Expectancy</span><strong>${overall.expectancy == null ? "—" : moneySigned(overall.expectancy)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Profit factor</span><strong>${overall.profit_factor ?? "—"}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Drawdown</span><strong>${overall.drawdown_pct ?? "—"}%</strong></div>
+        </div>
+        <p class="brief readout-note">Beats random point: ${data.beats_random_point == null ? "—" : data.beats_random_point}. Measurement only.</p>`;
+    }
+
+    async function loadTop3Why() {
+      try {
+        renderTop3Why(await api("/api/ops/top3-why"));
+      } catch (err) {
+        const body = document.querySelector("#top3-why-panel .readout-body");
+        if (body) body.textContent = err.message || "Top-3 why failed";
+      }
+    }
+
+    async function loadWalkforward() {
+      try {
+        renderWalkforward(await api("/api/review/walkforward"));
+      } catch (err) {
+        const body = document.getElementById("walkforward-body");
+        if (body) body.textContent = err.message || "Walk-forward failed";
+      }
+    }
+
     async function loadAccountReadouts() {
       try {
         const [checklist, cash] = await Promise.all([
@@ -2072,6 +2189,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
           api("/api/paper/status"),
           api("/api/paper/sessions?limit=40"),
           loadHonestAndControl(),
+          loadTop3Why(),
         ]);
         renderPaperAutomation(paper, lastTradingDayStatus);
         renderPaperTransactions(sessions.sessions || []);
@@ -2116,7 +2234,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (mode === "live") {
         banner.className = "banner live app-banner-compact";
         banner.textContent =
-          "LIVE TRADING — journal entries are treated as real E*TRADE fills. Only switch here when you are ready.";
+          "LIVE TRADING — journal entries are tagged as real Robinhood fills. Only switch here when you are ready.";
       } else {
         banner.className = "banner paper app-banner-compact";
         banner.textContent =
@@ -2185,7 +2303,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       );
       setTxt("funding-paper-pass", fp.scoreboard?.paper_pass ? "PASS" : "Not yet");
       const note = document.getElementById("funding-plan-note");
-      if (note) note.textContent = fp.notes || note.textContent;
+      if (note) note.textContent = `${fp.notes || note.textContent} ${capSentence(225)}`;
       const body = document.getElementById("funding-plan-body");
       if (!body) return;
       const stages = fp.stages || [];
@@ -2200,7 +2318,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
           <td>${r.cash_in ? "+$" + fmt(r.cash_in) : "—"}</td>
           <td>${r.invested_after != null ? "$" + fmt(r.invested_after) : "—"}</td>
           <td>${r.status_hint || "—"}</td>
-          <td class="brief">${r.gate || ""}</td>
+          <td class="brief">${r.gate || ""}${mentionsTradeTarget(r.gate) ? " " + capSentence(225) : ""}</td>
         </tr>
       `).join("");
     }
@@ -2257,14 +2375,16 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
 
         const tier = s.growth_tier || {};
         const nextAmt = tier.amount_to_next_tier ?? 0;
-        document.getElementById("next-tier-label").textContent = nextAmt > 0
-          ? `$${fmt(nextAmt)} to $${fmt(tier.next_balance)} → $${fmt(tier.next_daily_target)}/trade`
-          : "At top growth tier shown";
+        const nextTarget = tier.next_daily_target;
+        document.getElementById("next-tier-label").textContent = (nextAmt > 0
+          ? `$${fmt(nextAmt)} to $${fmt(tier.next_balance)} → $${fmt(nextTarget)}/trade. `
+          : "At top growth tier shown. ")
+          + capSentence(dailyTarget);
 
         const st = s.strategy || {};
         const dailyNet = st.daily_net_target ?? s.daily_target ?? 200;
         document.getElementById("strategy-rules").innerHTML = [
-        `Sell for <strong>$${fmt(dailyNet)} net/trade</strong> (#1 pick — one deploy at tier; 2nd trade exceptional days only)`,
+        `Sell for <strong>$${fmt(dailyNet)} net/trade</strong> (#1 pick — one deploy at tier; 2nd trade exceptional days only). ${capSentence(dailyNet)}`,
         `Stop <strong>−${st.stop_pct ?? 0.75}%</strong> · Max <strong>${st.max_trades_per_day ?? 2}</strong> trades/day (2nd after #1 win + GO market)`,
           `<strong>${st.entry_delay_minutes ?? 30}m</strong> entry delay · Window <strong>${st.entry_window_et ?? "10:00–14:30"}</strong> ET`,
           `Stop day after stop-out · Trade #2 only after a win on #1`,
@@ -2287,7 +2407,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
               const status = active ? "Current tier" : reached ? "Reached" : "Upcoming";
               return `<tr class="${active ? "growth-active" : ""}"><td>$${fmt(row.balance_at_least)}</td>`
                 + `<td>${row.structure_label || "—"}</td>`
-                + `<td>$${fmt(row.daily_target)}/trade</td>`
+                + `<td>$${fmt(row.daily_target)}/trade · ${capSentence(row.daily_target)}</td>`
                 + `<td>$${fmt(row.weekly_target ?? row.daily_target * 3)}/wk</td>`
                 + `<td>${status}</td></tr>`;
             }).join("")
@@ -2597,7 +2717,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         const s2 = rhythm.steps[1];
         screenNote.textContent =
           `Step 2 last run: ${s2.last_at ? fmtDateTimePT(s2.last_at) : "not yet today"} — `
-          + `use Trade tab → Prepare today's trades for buy / sell / stop columns.`;
+          + `use Ops → Prepare today's trades for buy / sell / stop columns.`;
       }
     }
 
@@ -2637,7 +2757,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         if (shortlist !== null) funnelNote += `, overnight shortlist ${shortlist}`;
         funnelNote += ".";
       }
-      toast(`Step 2 done — ${r.candidate_count || 0} candidates with buy / sell / stop on Trade tab.${funnelNote}`);
+      toast(`Step 2 done — ${r.candidate_count || 0} candidates with buy / sell / stop on the Ops tab.${funnelNote}`);
     }
 
     async function refreshLiveBeforeBuy() {
@@ -3310,7 +3430,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         `<strong>Cash schedule</strong> (earliest sketches · evidence-gated):<br>&nbsp;&nbsp;${cashBlock}`,
         `${a.one_trade_per_day ? "One #1 pick/day" : ""} · ${a.second_trade || ""}`,
       ].join("<br>");
-      document.getElementById("plan-summary").textContent = data.summary || "";
+      document.getElementById("plan-summary").textContent = `${data.summary || ""} ${capSentence(225)}`;
       const mtg = data.months_to_goal || {};
       const gy = data.goal_year || {};
       const planMonthsEl = document.getElementById("plan-months-inj");
@@ -3373,7 +3493,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         const growthSign = growth >= 0 ? "+" : "";
         const pctSign = growthPct >= 0 ? "+" : "";
         const deltaSign = delta >= 0 ? "+" : "";
-        const deploy = `${p.trade_deploy_label || "—"} · $${fmt(p.trade_net_target)}/tr`;
+        const deploy = `${p.trade_deploy_label || "—"} · $${fmt(p.trade_net_target)}/tr · ${capSentence(p.trade_net_target)}`;
         return `<tr class="${goalMilestone}${paperCls}">
           <td><strong>${row.year}</strong>${row.is_paper_history ? ' <span class="brief">paper</span>' : ""}</td>
           <td>$${fmt(begin)}</td>
@@ -3647,6 +3767,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         loadHistorical(),
         loadDailyClose(),
         loadLearning(),
+        loadWalkforward(),
         loadAlerts(),
         loadQueue(),
         loadJournal(),
@@ -4074,7 +4195,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       const status = document.getElementById("trading-mode-status");
       if (mode === "live") {
         const ok = window.confirm(
-          "Switch to LIVE mode? New journal entries will be tagged as real E*TRADE fills. Continue?"
+          "Switch to LIVE mode? New journal entries will be tagged as real Robinhood fills. Continue?"
         );
         if (!ok) {
           await loadSummary();

@@ -847,7 +847,7 @@ def validate_planned_trade(
         verdict = "NO_GO"
         messages.append("Could not size trade — check price and deploy amount.")
 
-    headline = "Recommended — proceed in E*TRADE" if verdict == "GO" else (
+    headline = "Recommended — paper or Robinhood limit" if verdict == "GO" else (
         "Caution — review before buying" if verdict == "CAUTION" else "Not recommended — do not buy"
     )
 
