@@ -75,11 +75,69 @@ def _seed_symbol(
 
 
 def test_ma_gate_not_loosened():
-    """Hard preference: overnight funnel must not ship a looser MA gate."""
-    assert TRADE_MIN >= 50
-    assert TRADE_MIN >= 60
-    assert PRODUCE_TRADE_MIN >= 50
-    assert PRODUCE_TRADE_MIN >= 55
+    """Funnel must not move the paper-branch day gate.
+
+    Equality pins the calibrated floors. Main's produce/flip pair is 55/55.
+    Accepting that pair, or dropping these floors, fails this test.
+    Preserve still requires score ≥60 and SPY 20d > 0 (bull_gate_ok).
+    """
+    from investment_agent.confirmation import (
+        CONFIRMATION_PASS_CAUTION_MIN,
+        CONFIRMATION_PASS_MIN,
+    )
+    from investment_agent.market_activity import FLIP_EXIT_MIN, authorize_trade, band_for_score
+    from investment_agent.risk_engine import RISK_MAX_DRAWDOWN_PCT, RISK_MIN_RR
+    from investment_agent.strategy import MAX_STOP_RISK_DOLLARS
+
+    assert TRADE_MIN == 60
+    assert PRODUCE_TRADE_MIN == 50
+    assert FLIP_EXIT_MIN == 45
+    assert FLIP_EXIT_MIN < PRODUCE_TRADE_MIN < TRADE_MIN
+
+    average = band_for_score(60)
+    assert average.allow_trade is True
+    assert band_for_score(59).allow_trade is False
+    assert authorize_trade(
+        score=80,
+        band=band_for_score(80),
+        bull_gate_ok=False,
+        day_gate_mode="preserve",
+    ) is False
+    assert authorize_trade(
+        score=60,
+        band=average,
+        bull_gate_ok=True,
+        day_gate_mode="preserve",
+    ) is True
+    assert authorize_trade(
+        score=59,
+        band=band_for_score(59),
+        bull_gate_ok=True,
+        day_gate_mode="preserve",
+    ) is False
+    assert authorize_trade(
+        score=50,
+        band=band_for_score(50),
+        bull_gate_ok=False,
+        day_gate_mode="produce",
+    ) is True
+    assert authorize_trade(
+        score=49,
+        band=band_for_score(49),
+        bull_gate_ok=True,
+        day_gate_mode="produce",
+    ) is False
+
+    assert CONFIRMATION_PASS_MIN == 75
+    assert CONFIRMATION_PASS_CAUTION_MIN == 70
+    assert MAX_STOP_RISK_DOLLARS == 50.0
+    assert RISK_MIN_RR == 1.5
+    assert RISK_MAX_DRAWDOWN_PCT == 10.0
+
+    source = (ROOT / "src/investment_agent/overnight_funnel.py").read_text(encoding="utf-8")
+    assert "PRODUCE_TRADE_MIN =" not in source
+    assert "TRADE_MIN =" not in source
+    assert "FLIP_EXIT_MIN =" not in source
 
 
 def test_special_watch_preset_is_datacenter_us():

@@ -2,6 +2,13 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.24 — Overnight funnel on the paper branch
+
+- Merges the overnight research funnel from main: R1000 universe, a 20–50 name shortlist, and Tony's Special Watch (US AI Data Centers) forced into morning prep and Prepare today's trades.
+- The six dashboard tabs stay (Ops, Screen, Review, Account, Plan, Setup). Screen can load the R1000 preset. Prepare morning still syncs Special Watch into the consideration pool and also returns the overnight handoff.
+- Paper day gate is unchanged: produce ≥ 50, flip/exit floor 45, preserve ≥ 60 and SPY 20-day return > 0.
+- Confirmation (≥75, or ≥70 when Market Activity is 60–69), the $50 stop-risk cap, R:R ≥ 1.5, the 10% drawdown limit, the settled-cash guard, the kill switch, and the live lock (`EXECUTION_LIVE` exactly `1`, date on or after 2027-01-04, and `data/BOB_WRITTEN_GO`) are unchanged. Mode stays paper. The dashboard still binds to 127.0.0.1.
+
 ## 0.9.23 — Robinhood adapter skeleton
 
 - `RobinhoodMcpClient` speaks the Robinhood trading MCP tools through an injected transport. It reviews an order before placing it, reuses one client order id per logical order, backs off on HTTP 429, and writes a redacted audit log.

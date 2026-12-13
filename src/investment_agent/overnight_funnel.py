@@ -6,7 +6,8 @@ Phases 1–2 (shippable):
   Stage 3  — plan sketch (entry / stop / target / size) for top names
   Stage 5  — morning handoff shortlist (20–50), always union Tony's Special Watch
 
-Does **not** touch MA day-gate thresholds (TRADE_MIN stays ≥60 live / 55 produce).
+Does **not** touch MA day-gate thresholds (preserve ≥60 and SPY 20d > 0,
+produce ≥50, flip/exit floor 45).
 """
 
 from __future__ import annotations
@@ -532,7 +533,10 @@ def run_overnight_funnel(
             if t not in REGIME_ONLY_TICKERS
         ),
         "forced_special_watch_count": len(forced),
-        "ma_gate_note": "Funnel never overrides MA day gate (TRADE_MIN≥60 live / PRODUCE≥55).",
+        "ma_gate_note": (
+            "Funnel never overrides the paper day gate "
+            "(preserve ≥60 + SPY 20d > 0, produce ≥50, flip floor 45)."
+        ),
         "shortlist": shortlist,
         "research_top": [
             {

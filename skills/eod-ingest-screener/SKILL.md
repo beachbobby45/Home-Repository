@@ -55,7 +55,7 @@ FRED + Finnhub quotes + yfinance daily bars
 - Module: `src/investment_agent/overnight_funnel.py`
 - CLI / Mac: `scripts/run_overnight_funnel.py`, `run_overnight_funnel_mac.sh`
 - Expanded preset: `universe/r1000.txt` (`build_r1000_universe.py`)
-- Do **not** loosen MA day gate. Special Watch must remain forced into morning assessment.
+- Do **not** loosen the paper day gate: preserve ≥60 and SPY 20d > 0, produce ≥50, flip/exit floor 45. Special Watch must remain forced into morning assessment.
 
 ## Tests
 
