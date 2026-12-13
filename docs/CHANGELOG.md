@@ -1,0 +1,55 @@
+# Changelog
+
+Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
+
+## 0.9.23 — Robinhood adapter skeleton
+
+- `RobinhoodMcpClient` speaks the Robinhood trading MCP tools through an injected transport. It reviews an order before placing it, reuses one client order id per logical order, backs off on HTTP 429, and writes a redacted audit log.
+- Entries are limit orders. After a fill it prefers a linked target-and-stop, otherwise a limit target plus a software stop. Partial fills size the exit to the filled quantity, and a double fill does not send another order.
+- Morning and pre-order reconciliation halts on a position or order mismatch. STOP PROCESS cancels open orders.
+- No order is sent unless `EXECUTION_LIVE` is exactly `1`, the date is on or after 2027-01-04, and Bob's written-go file is present. The execution worker still uses the stub.
+
+## 0.9.22 — Walk-forward replay
+
+- `scripts/run_walkforward.py` replays point-in-time ranks through the honest fill rules and reports expectancy, win rate, profit factor, drawdown, and the same numbers by rank, Market Activity band, and entry hour, versus a random set of nets.
+- Intraday bars come from Polygon/Massive when `MASSIVE_API_KEY` or `POLYGON_API_KEY` is set, otherwise from yfinance. The report does not change any threshold.
+
+## 0.9.21 — Scaling policy
+
+- Under $25,000 settled, the book takes one position sized from the whole settled pool.
+- At $25,000 or more it may take two, split 60/40 by rank. Each leg still has the $50 stop-risk cap and the Risk Engine limits.
+- The second buy cannot use the first trade's same-day proceeds.
+- The book drops back to one position only after settled cash falls below $22,500.
+
+## 0.9.20 — Settled-cash gate
+
+- Deployable cash is settled cash minus cash reserved for a pending buy. Broker buying power is ignored. Sale proceeds still settle on the next NYSE session, now skipping weekends and the 2026–2027 full-day holidays.
+- The regulatory entry gate is that settled-cash check. The old 5-fills-a-week cap is an operator policy and is off unless `OPERATOR_WEEKLY_DAY_TRADE_CAP` is set (set it to `5` for the previous cap). FINRA Notice 26-10 replaced the pattern day trader rule on 2026-06-04, and that rule did not apply to cash accounts.
+- An open paper position is force-flattened before 15:55 ET, with an alert. The Risk Engine daily 2% and weekly 5% loss limits hard-stop new entries. Whole shares only.
+
+## 0.9.19 — Stricter go-live bar
+
+- The scoreboard passes only when the gate book has at least 50 fills (progress is also shown toward 100), the 90% lower bound on expectancy is above zero, the 90% lower bound on win rate is above the break-even rate from the actual average win and loss, profit factor is at least 1.3, the bootstrap control p-value is under 0.10, path drawdown is at most 10%, week-ending principal is trending up, ops are clean, the date is on or after 2027-01-04, and `bob_written_go` is set.
+- `legacy_paper_pass` keeps the older 30-fill reading. Strategy thresholds are unchanged.
+
+## 0.9.18 — Top-3 shadow ledger
+
+- `paper_shadow_ranks` records a simulated outcome for prep ranks #1, #2, and #3 each session. It does not move settled cash. The cash books still trade one name per day.
+- Fills use the honest paper rules and the gate book's $50 share cap. `GET /api/paper/shadow` and the paper strip show expectancy by rank.
+
+## 0.9.17 — Random control bootstrap
+
+- The control uses the gate book's sizing: $15,000 deploy, the $50 stop-risk cap, and whole shares.
+- It runs 1,000 bootstrap draws (configurable) from ranks #2–#20 and from the liquid universe, and compares filled-trade expectancy with the `gate_approved` book.
+- No-fills are counted on their own. They are not entered as $0 in expectancy.
+- The summary includes a one-sided p-value (plus-one smoothed) for each pool.
+
+## 0.9.16 — Paper fill honesty
+
+- A 5-minute bar that both trades through the limit and touches the target is no longer booked as a win. If 1-minute bars cover that bar, they decide the order. Otherwise a stop touch is stop-first, and a target-only touch waits for a later bar or the session close.
+- Standard entries fill only inside `ENTRY_WINDOW_ET` (10:00–14:30) and still cancel at the 12:30 ET limit deadline. Opening Drive (9:35–9:46) is a separate `entry_type`.
+- Stops that gap through fill at the bar's open. Each side pays 1.5 bps adverse slippage, rounded to the worse cent.
+- Sells pay configurable Robinhood regulatory fees: SEC $20.60 per $1M (not charged at or below $500), FINRA TAF $0.000195/share capped at $9.79 (waived at or below 50 shares, from 2027-01-01), and CAT $0.000003/share. Buys stay commission-free.
+- `scripts/rescore_paper_fills.py` reprints stored fills under the old and new rules. The Mac paper database is not in this checkout (`data/` is gitignored).
+
+Strategy thresholds are unchanged: Opportunity floor, Market Activity bands, confirmation, 1.50% / 0.75% exits, the $50 stop-risk cap, and the Risk Engine limits.

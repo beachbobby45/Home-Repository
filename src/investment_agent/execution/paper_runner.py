@@ -31,18 +31,38 @@ from investment_agent.execution.paper_ledger import (
     ensure_paper_accounts,
     get_paper_balance,
     get_session_log,
+    list_session_logs,
     paper_scoreboard,
     settle_due_cash,
     upsert_session_log,
 )
-from investment_agent.execution.paper_sim import resolve_fill_mode, simulate_round_trip_5m
+from investment_agent.execution.paper_shadow import (
+    candidates_from_selection,
+    record_shadow_session,
+    shadow_rank_report,
+)
+from investment_agent.execution.paper_sim import (
+    ENTRY_TYPE_OPENING_DRIVE,
+    ENTRY_TYPE_STANDARD,
+    resolve_fill_mode,
+    simulate_round_trip_5m,
+)
 from investment_agent.execution.pdt_guard import can_open_day_trade, record_day_trade
 from investment_agent.execution.propose import get_allocation_mode, propose_armed_plan
 from investment_agent.finance import DEFAULT_BUY_FEE, DEFAULT_SELL_FEE
 from investment_agent.notify import notify_paper_buy, notify_paper_sell
 from investment_agent.providers.yfinance_bars import get_intraday_bars
 from investment_agent.pullback_entry import LIMIT_FILL_DEADLINE
-from investment_agent.risk_engine import is_kill_switch_active
+from investment_agent.execution.settled_cash import (
+    deployable_cash,
+    release_reservation,
+    reserve_pending_buy,
+)
+from investment_agent.risk_engine import (
+    RISK_DAILY_LOSS_LIMIT_PCT,
+    RISK_WEEKLY_LOSS_LIMIT_PCT,
+    is_kill_switch_active,
+)
 from investment_agent.strategy import MAX_STOP_RISK_DOLLARS, max_shares_for_stop_risk
 from investment_agent.trading_day import today_et_str
 
@@ -340,6 +360,70 @@ def _fetch_day_bars(ticker: str, session_date_et: str, *, lookback_days: int = 1
     return list(by_date.get(session_date_et[:10], []))
 
 
+def _fetch_minute_bars(ticker: str, session_date_et: str) -> list[dict]:
+    """1-minute bars for same-bar resolution. Missing data falls back to 5m rules."""
+    try:
+        raw = get_intraday_bars(ticker, lookback_days=7, interval="1m")
+    except Exception:  # noqa: BLE001 — Yahoo 1m is optional
+        return []
+    by_date = _group_bars_by_date(raw)
+    return list(by_date.get(session_date_et[:10], []))
+
+
+def _loss_halt(
+    conn: sqlite3.Connection,
+    account_name: str,
+    session_date: str,
+    equity: float,
+) -> dict[str, Any] | None:
+    """Hard-stop new entries when the book has hit the daily 2% or weekly 5% loss."""
+    from investment_agent.execution.pdt_guard import week_monday_et
+
+    week_start = week_monday_et(session_date).isoformat()
+    logs = list_session_logs(conn, account_name=account_name, since=week_start, limit=30)
+    today_net = 0.0
+    week_net = 0.0
+    for row in logs:
+        if not row.get("filled") or row.get("net_pnl") is None:
+            continue
+        net = float(row["net_pnl"])
+        week_net += net
+        if str(row.get("session_date_et") or "")[:10] == session_date[:10]:
+            today_net += net
+    daily_limit = float(equity) * RISK_DAILY_LOSS_LIMIT_PCT / 100.0
+    weekly_limit = float(equity) * RISK_WEEKLY_LOSS_LIMIT_PCT / 100.0
+    if today_net <= -daily_limit:
+        return {
+            "scenario": "daily_loss_halt",
+            "detail": (
+                f"Daily loss ${today_net:.2f} hit −${daily_limit:.2f} "
+                f"({RISK_DAILY_LOSS_LIMIT_PCT:.1f}%); new entries stopped"
+            ),
+        }
+    if week_net <= -weekly_limit:
+        return {
+            "scenario": "weekly_loss_halt",
+            "detail": (
+                f"Weekly loss ${week_net:.2f} hit −${weekly_limit:.2f} "
+                f"({RISK_WEEKLY_LOSS_LIMIT_PCT:.1f}%); new entries stopped"
+            ),
+        }
+    return None
+
+
+def _signal_entry_type(signal: dict[str, Any]) -> str:
+    """Opening Drive is an explicit entry type; everything else is the 10:00 window."""
+    explicit = str(signal.get("entry_type") or "").strip().lower()
+    if explicit == ENTRY_TYPE_OPENING_DRIVE:
+        return ENTRY_TYPE_OPENING_DRIVE
+    if signal.get("opening_drive_eligible"):
+        return ENTRY_TYPE_OPENING_DRIVE
+    drive = signal.get("opening_drive")
+    if isinstance(drive, dict) and drive.get("eligible_early_entry"):
+        return ENTRY_TYPE_OPENING_DRIVE
+    return ENTRY_TYPE_STANDARD
+
+
 def _process_arm(
     conn: sqlite3.Connection,
     *,
@@ -348,6 +432,7 @@ def _process_arm(
     day_bars: list[dict],
     as_of_et: datetime | None,
     force_complete: bool,
+    minute_bars: list[dict] | None = None,
 ) -> dict[str, Any]:
     day = signal["session_date_et"][:10]
     existing = get_session_log(conn, day, account_name)
@@ -418,10 +503,40 @@ def _process_arm(
             upsert_session_log(conn, row)
             return {"account_name": account_name, "log": row}
 
+    from investment_agent.execution.scaling_policy import (
+        load_previous_slots,
+        resolve_slots,
+        slot_budgets,
+    )
+
+    if account_name == ACCOUNT_GATE:
+        scale = resolve_slots(conn, float(bal["settled_cash"]))
+    else:
+        slots_now = load_previous_slots(conn)
+        scale = {
+            "slots": slots_now,
+            "budgets": slot_budgets(float(bal["settled_cash"]), slots_now),
+        }
+    cash_for_entry = min(deployable_cash(conn, account_name), float(scale["budgets"][0]))
+    if not (existing and existing.get("filled")):
+        halt = _loss_halt(conn, account_name, day, float(bal["equity"]))
+        if halt is not None:
+            row = {
+                **base,
+                "status": "skipped_halt",
+                "scenario": halt["scenario"],
+                "filled": False,
+                "net_pnl": 0.0,
+                "settled_cash_after": float(bal["settled_cash"]),
+                "equity_after": float(bal["equity"]),
+                "detail": halt["detail"],
+            }
+            upsert_session_log(conn, row)
+            return {"account_name": account_name, "log": row}
     shares, deploy = _resize_shares_for_cash(
         float(signal.get("deploy") or 0),
         float(signal["limit_buy"]),
-        float(bal["settled_cash"]),
+        cash_for_entry,
         stop=float(signal["stop"]) if signal.get("stop") is not None else None,
     )
     if shares < 1:
@@ -452,6 +567,9 @@ def _process_arm(
         sell_fee=DEFAULT_SELL_FEE,
         as_of_et=sim_as_of,
         fill_mode=fill_mode,
+        entry_type=_signal_entry_type(signal),
+        minute_bars=minute_bars,
+        session_date=day,
     )
 
     prev_filled = bool(existing and existing.get("filled"))
@@ -475,6 +593,13 @@ def _process_arm(
             "payload_json": sim,
         }
         upsert_session_log(conn, row)
+        if row["filled"]:
+            reserve_pending_buy(
+                conn,
+                account_name=account_name,
+                session_date_et=day,
+                amount=float(shares) * float(row["entry_price"]),
+            )
         notify_out = None
         if notify_arm and row["filled"] and not prev_filled:
             notify_out = notify_paper_buy(
@@ -514,6 +639,7 @@ def _process_arm(
     if existing and existing.get("filled") and existing.get("status") == "complete":
         return {"account_name": account_name, "skipped": True, "reason": "already_filled", "log": existing}
 
+    release_reservation(conn, account_name=account_name, session_date_et=day)
     applied = apply_round_trip(
         conn,
         account_name=account_name,
@@ -522,8 +648,8 @@ def _process_arm(
         shares=shares,
         entry_price=float(sim["entry_price"]),
         exit_price=float(sim["exit_price"]),
-        buy_fee=DEFAULT_BUY_FEE,
-        sell_fee=DEFAULT_SELL_FEE,
+        buy_fee=float(sim.get("buy_fee", DEFAULT_BUY_FEE)),
+        sell_fee=float(sim.get("sell_fee", DEFAULT_SELL_FEE)),
         fill_ts=sim.get("fill_ts"),
         exit_ts=sim.get("exit_ts"),
     )
@@ -599,6 +725,7 @@ def run_paper_tick(
     starting_cash: float = PAPER_STARTING_CASH,
     force_complete: bool = False,
     lookback_days: int = 10,
+    use_minute_bars: bool = False,
 ) -> dict[str, Any]:
     """One worker cycle for the paper books."""
     ensure_paper_accounts(conn, starting_cash=starting_cash)
@@ -642,6 +769,7 @@ def run_paper_tick(
     )
 
     bars_cache: dict[str, list[dict]] = {}
+    minute_cache: dict[str, list[dict]] = {}
 
     def _bars_for(ticker: str | None) -> list[dict]:
         if not ticker:
@@ -650,6 +778,14 @@ def run_paper_tick(
         if key not in bars_cache:
             bars_cache[key] = _fetch_day_bars(key, day, lookback_days=lookback_days)
         return bars_cache[key]
+
+    def _minutes_for(ticker: str | None) -> list[dict] | None:
+        if not use_minute_bars or not ticker:
+            return None
+        key = str(ticker).upper()
+        if key not in minute_cache:
+            minute_cache[key] = _fetch_minute_bars(key, day)
+        return minute_cache[key]
 
     results = []
     for name in PAPER_ACCOUNTS:
@@ -708,8 +844,18 @@ def run_paper_tick(
                 day_bars=_bars_for(signal.get("ticker")),
                 as_of_et=as_of,
                 force_complete=force_complete,
+                minute_bars=_minutes_for(signal.get("ticker")),
             )
         )
+
+    shadow = record_shadow_session(
+        conn,
+        session_date_et=day,
+        names=candidates_from_selection(primary_signal.get("selection")),
+        bars_for=_bars_for,
+        minute_bars_for=_minutes_for if use_minute_bars else None,
+        as_of_et=None if force_complete else as_of,
+    )
 
     # Idempotent PAPER audit once the gate arm reaches a true final status for the day
     gate_log = get_session_log(conn, day, ACCOUNT_GATE) or {}
@@ -725,6 +871,24 @@ def run_paper_tick(
                 "skipped": r.get("skipped"),
             } for r in results],
         )
+
+    second_leg = None
+    from investment_agent.execution.scaling_policy import load_previous_slots, maybe_second_leg
+
+    if load_previous_slots(conn) >= 2:
+        scored = candidates_from_selection(primary_signal.get("selection"))
+        rank2 = next((row for row in scored if int(row.get("rank") or 0) == 2), None)
+        gate_done = get_session_log(conn, day, ACCOUNT_GATE) or {}
+        if rank2 and gate_done.get("filled") and gate_done.get("entry_price"):
+            second_leg = maybe_second_leg(
+                conn,
+                session_date=day,
+                account_name=ACCOUNT_GATE,
+                candidate=rank2,
+                bars=_bars_for(rank2.get("ticker")),
+                settled_before=float(gate_done.get("settled_cash_before") or 0),
+                first_buy_cost=float(gate_done["shares"] or 0) * float(gate_done["entry_price"]),
+            )
 
     return {
         "ok": True,
@@ -748,6 +912,8 @@ def run_paper_tick(
         "scoreboard": paper_scoreboard(conn),
         "paper_audit_id": audit_id,
         "fill_mode": resolve_fill_mode(),
+        "shadow_ranks": shadow,
+        "second_leg": second_leg,
     }
 
 
@@ -771,5 +937,6 @@ def paper_status_payload(conn: sqlite3.Connection) -> dict[str, Any]:
             n: get_session_log(conn, day, n) for n in PAPER_ACCOUNTS
         },
         "scoreboard": paper_scoreboard(conn),
+        "shadow_ranks": shadow_rank_report(conn),
         "kill_switch_active": is_kill_switch_active(conn),
     }

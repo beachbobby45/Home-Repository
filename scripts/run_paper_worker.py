@@ -37,6 +37,19 @@ def main() -> int:
     parser.add_argument("--starting-cash", type=float, default=15_000.0)
     parser.add_argument("--status-only", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--use-1m",
+        dest="use_1m",
+        action="store_true",
+        default=True,
+        help="When a 5m fill bar is ambiguous, look up 1-minute bars (default)",
+    )
+    parser.add_argument(
+        "--no-1m",
+        dest="use_1m",
+        action="store_false",
+        help="Do not fetch 1-minute bars; ambiguous 5m bars use the conservative rule",
+    )
     args = parser.parse_args()
     if not args.once and not args.loop and not args.status_only:
         args.once = True
@@ -65,6 +78,7 @@ def main() -> int:
                 session_date_et=args.date,
                 starting_cash=args.starting_cash,
                 force_complete=args.force_complete,
+                use_minute_bars=args.use_1m,
             )
             conn.commit()
             if args.json:
