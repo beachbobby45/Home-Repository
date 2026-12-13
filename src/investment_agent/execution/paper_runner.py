@@ -35,7 +35,12 @@ from investment_agent.execution.paper_ledger import (
     settle_due_cash,
     upsert_session_log,
 )
-from investment_agent.execution.paper_sim import resolve_fill_mode, simulate_round_trip_5m
+from investment_agent.execution.paper_sim import (
+    ENTRY_TYPE_OPENING_DRIVE,
+    ENTRY_TYPE_STANDARD,
+    resolve_fill_mode,
+    simulate_round_trip_5m,
+)
 from investment_agent.execution.pdt_guard import can_open_day_trade, record_day_trade
 from investment_agent.execution.propose import get_allocation_mode, propose_armed_plan
 from investment_agent.finance import DEFAULT_BUY_FEE, DEFAULT_SELL_FEE
@@ -340,6 +345,29 @@ def _fetch_day_bars(ticker: str, session_date_et: str, *, lookback_days: int = 1
     return list(by_date.get(session_date_et[:10], []))
 
 
+def _fetch_minute_bars(ticker: str, session_date_et: str) -> list[dict]:
+    """1-minute bars for same-bar resolution. Missing data falls back to 5m rules."""
+    try:
+        raw = get_intraday_bars(ticker, lookback_days=7, interval="1m")
+    except Exception:  # noqa: BLE001 — Yahoo 1m is optional
+        return []
+    by_date = _group_bars_by_date(raw)
+    return list(by_date.get(session_date_et[:10], []))
+
+
+def _signal_entry_type(signal: dict[str, Any]) -> str:
+    """Opening Drive is an explicit entry type; everything else is the 10:00 window."""
+    explicit = str(signal.get("entry_type") or "").strip().lower()
+    if explicit == ENTRY_TYPE_OPENING_DRIVE:
+        return ENTRY_TYPE_OPENING_DRIVE
+    if signal.get("opening_drive_eligible"):
+        return ENTRY_TYPE_OPENING_DRIVE
+    drive = signal.get("opening_drive")
+    if isinstance(drive, dict) and drive.get("eligible_early_entry"):
+        return ENTRY_TYPE_OPENING_DRIVE
+    return ENTRY_TYPE_STANDARD
+
+
 def _process_arm(
     conn: sqlite3.Connection,
     *,
@@ -348,6 +376,7 @@ def _process_arm(
     day_bars: list[dict],
     as_of_et: datetime | None,
     force_complete: bool,
+    minute_bars: list[dict] | None = None,
 ) -> dict[str, Any]:
     day = signal["session_date_et"][:10]
     existing = get_session_log(conn, day, account_name)
@@ -452,6 +481,9 @@ def _process_arm(
         sell_fee=DEFAULT_SELL_FEE,
         as_of_et=sim_as_of,
         fill_mode=fill_mode,
+        entry_type=_signal_entry_type(signal),
+        minute_bars=minute_bars,
+        session_date=day,
     )
 
     prev_filled = bool(existing and existing.get("filled"))
@@ -522,8 +554,8 @@ def _process_arm(
         shares=shares,
         entry_price=float(sim["entry_price"]),
         exit_price=float(sim["exit_price"]),
-        buy_fee=DEFAULT_BUY_FEE,
-        sell_fee=DEFAULT_SELL_FEE,
+        buy_fee=float(sim.get("buy_fee", DEFAULT_BUY_FEE)),
+        sell_fee=float(sim.get("sell_fee", DEFAULT_SELL_FEE)),
         fill_ts=sim.get("fill_ts"),
         exit_ts=sim.get("exit_ts"),
     )
@@ -599,6 +631,7 @@ def run_paper_tick(
     starting_cash: float = PAPER_STARTING_CASH,
     force_complete: bool = False,
     lookback_days: int = 10,
+    use_minute_bars: bool = False,
 ) -> dict[str, Any]:
     """One worker cycle for the paper books."""
     ensure_paper_accounts(conn, starting_cash=starting_cash)
@@ -642,6 +675,7 @@ def run_paper_tick(
     )
 
     bars_cache: dict[str, list[dict]] = {}
+    minute_cache: dict[str, list[dict]] = {}
 
     def _bars_for(ticker: str | None) -> list[dict]:
         if not ticker:
@@ -650,6 +684,14 @@ def run_paper_tick(
         if key not in bars_cache:
             bars_cache[key] = _fetch_day_bars(key, day, lookback_days=lookback_days)
         return bars_cache[key]
+
+    def _minutes_for(ticker: str | None) -> list[dict] | None:
+        if not use_minute_bars or not ticker:
+            return None
+        key = str(ticker).upper()
+        if key not in minute_cache:
+            minute_cache[key] = _fetch_minute_bars(key, day)
+        return minute_cache[key]
 
     results = []
     for name in PAPER_ACCOUNTS:
@@ -708,6 +750,7 @@ def run_paper_tick(
                 day_bars=_bars_for(signal.get("ticker")),
                 as_of_et=as_of,
                 force_complete=force_complete,
+                minute_bars=_minutes_for(signal.get("ticker")),
             )
         )
 

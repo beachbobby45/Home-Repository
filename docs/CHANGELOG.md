@@ -1,0 +1,13 @@
+# Changelog
+
+Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
+
+## 0.9.16 — Paper fill honesty
+
+- A 5-minute bar that both trades through the limit and touches the target is no longer booked as a win. If 1-minute bars cover that bar, they decide the order. Otherwise a stop touch is stop-first, and a target-only touch waits for a later bar or the session close.
+- Standard entries fill only inside `ENTRY_WINDOW_ET` (10:00–14:30) and still cancel at the 12:30 ET limit deadline. Opening Drive (9:35–9:46) is a separate `entry_type`.
+- Stops that gap through fill at the bar's open. Each side pays 1.5 bps adverse slippage, rounded to the worse cent.
+- Sells pay configurable Robinhood regulatory fees: SEC $20.60 per $1M (not charged at or below $500), FINRA TAF $0.000195/share capped at $9.79 (waived at or below 50 shares, from 2027-01-01), and CAT $0.000003/share. Buys stay commission-free.
+- `scripts/rescore_paper_fills.py` reprints stored fills under the old and new rules. The Mac paper database is not in this checkout (`data/` is gitignored).
+
+Strategy thresholds are unchanged: Opportunity floor, Market Activity bands, confirmation, 1.50% / 0.75% exits, the $50 stop-risk cap, and the Risk Engine limits.

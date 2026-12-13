@@ -79,8 +79,8 @@ class PaperLedgerTests(unittest.TestCase):
 
     def test_sim_fill_and_target(self) -> None:
         bars = [
-            {"ts": "2026-10-16T09:35:00-04:00", "open": 100, "high": 100.5, "low": 99.0, "close": 99.5},
-            {"ts": "2026-10-16T10:00:00-04:00", "open": 99.5, "high": 102.0, "low": 99.4, "close": 101.5},
+            {"ts": "2026-10-16T10:00:00-04:00", "open": 100, "high": 100.5, "low": 99.0, "close": 99.5},
+            {"ts": "2026-10-16T10:05:00-04:00", "open": 99.5, "high": 102.0, "low": 99.4, "close": 101.5},
         ]
         # Explicit touch keeps legacy assertion; default fill_mode is trade_through
         # (also fills here because low 99.0 < buy 99.5).

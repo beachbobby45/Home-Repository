@@ -115,8 +115,10 @@ Recommended: set a **monthly spend cap** in Console Billing before enabling auto
 |------|-------------|--------------|
 | Alpaca stock/ETF commissions | $0 | $0 (commission-free) |
 | Alpaca account minimum | $0 | $0 |
-| SEC/FINRA fees | Simulated | Small per-trade regulatory fees |
+| SEC/FINRA fees | Modeled on sells (see below) | SEC $20.60 / $1M (sales ≤ $500 exempt); FINRA TAF from 2027-01-01; CAT |
 | Pattern Day Trader rule | N/A in paper | Applies if account < $25K + day trading |
+
+Paper sells use the constants in `finance.py`: SEC Section 31 at $20.60 per $1M of sell notional (not charged when the sale is $500 or less), FINRA TAF at $0.000195 per share with a $9.79 cap (waived at 50 shares or fewer, and not applied before 2027-01-01), and the CAT fee at $0.000003 per share. Buys have no commission. Slippage is a separate 1.5 bps per side in the paper simulator, not a broker fee.
 | Real-time market data | IEX on free paper | Paid data plans optional (~$9–99/mo) |
 
 ---
