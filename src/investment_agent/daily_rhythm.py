@@ -172,7 +172,7 @@ def get_daily_rhythm_status(conn: sqlite3.Connection) -> dict:
 
     # Step 3 — intraday: always available via Refresh live
     step3_state = "ready"
-    step3_detail = "Right before you buy in E*TRADE, refresh live prices and validate the symbol."
+    step3_detail = "Right before you buy on paper or in Robinhood, refresh live prices and validate the symbol."
 
     return {
         "schedule_installed": ingest_schedule_installed(),
@@ -201,7 +201,7 @@ def get_daily_rhythm_status(conn: sqlite3.Connection) -> dict:
                 "subtitle": "Rank candidates · size · sell · stop",
                 "state": step2_state,
                 "last_at": screener_at.isoformat() if screener_at else None,
-                "detail": "Runs the 14-day screener and fills in buy size, sell target, and stop loss per stock on the Trade tab.",
+                "detail": "Runs the 14-day screener and fills in buy size, sell target, and stop loss per stock on the Ops tab.",
                 "browser_action": "prepare_morning",
             },
             {

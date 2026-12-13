@@ -2,6 +2,16 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.26 — Pick reasons on the dashboard
+
+- Pick cards, trade math, Capital Builder, the trade-target card, the tier ladder, funding notes, and the plan table show the stop-risk ceiling: about $100 at a 1.50% target and a 0.75% stop under the $50 cap. A model target above that ceiling is marked unreachable. The cap itself is unchanged.
+- Ops lists why ranks #1–#3 are there: opportunity score and components when stored, each gate, the best-tradable score, and which name automation selected. A day-blocked book (Market Activity too low) stays on the table with FAIL gates and no selected pick.
+- Each paper session row shows a why-no-fill label from the stored scenario. Weekend and holiday rows say "market closed". If the log says propose_failed / no top pick while a rank snapshot lists names, the note says so. The runner and the log are not rewritten.
+- Review shows a stored walk-forward report, or "not run yet" plus the command. `scripts/run_walkforward.py` saves the summary it already prints.
+- Dashboard copy says Robinhood or paper instead of E*TRADE, Ops instead of Trade tab, and "Daily attendance". Setup's latest release and the stylesheet cache key come from the running version.
+
+Strategy thresholds are unchanged: Opportunity floor, Market Activity bands, confirmation, 1.50% / 0.75% exits, the $50 stop-risk cap, and the Risk Engine limits.
+
 ## 0.9.25 — Honest accounting on the dashboard
 
 - Ops and Account show stored paper P&L next to the honest rescore (fills, wins, net, voided same-bar wins). The card reads a saved rescore or bars already stored on the session log. It does not fetch bars. Until a rescore exists it says "not yet rescored". Stored paper P&L still includes untrusted same-bar wins. The go-live fill count and the scoreboard show the stored count and the honest count side by side.

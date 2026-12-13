@@ -159,11 +159,14 @@ from investment_agent.execution.ops_audit import (
 )
 from investment_agent.execution.paper_sim import resolve_fill_mode
 from investment_agent.dashboard.readouts import (
+    annotate_session_row,
     go_live_checklist,
     honest_vs_stored,
     paper_end_2026,
     random_control_strip,
     settled_cash_readout,
+    top3_why,
+    walkforward_report,
 )
 from investment_agent.funding_plan import build_funding_plan_payload
 from investment_agent.trade_proposal import (
@@ -1000,7 +1003,20 @@ def api_paper_sessions(
     conn=Depends(_db),
 ) -> dict[str, Any]:
     rows = list_session_logs(conn, account_name=account, since=since, limit=limit)
-    return {"ok": True, "count": len(rows), "sessions": rows}
+    sessions = [annotate_session_row(conn, row) for row in rows]
+    return {"ok": True, "count": len(sessions), "sessions": sessions}
+
+
+@app.get("/api/ops/top3-why")
+def api_ops_top3_why(conn=Depends(_db), session_date: str | None = None) -> dict[str, Any]:
+    """Stored top-3 gates and the recorded pick. Read-only."""
+    return top3_why(conn, session_date=session_date)
+
+
+@app.get("/api/review/walkforward")
+def api_review_walkforward(conn=Depends(_db)) -> dict[str, Any]:
+    """Stored walk-forward report, or the command to produce one. Read-only."""
+    return walkforward_report(conn)
 
 
 @app.post("/api/paper/tick")
