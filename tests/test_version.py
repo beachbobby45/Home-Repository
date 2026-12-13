@@ -17,7 +17,7 @@ from investment_agent.version import __version__, version_info
 def test_version_info():
     info = version_info()
     assert info["version"] == __version__
-    assert info["version"] == "0.9.21"
+    assert info["version"] == "0.9.22"
     assert "plan" in info["release"].lower() or "15k" in info["release"].lower()
 
 
@@ -26,4 +26,4 @@ def test_api_version_endpoint():
     resp = client.get("/api/version")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version"] == "0.9.21"
+    assert data["version"] == "0.9.22"

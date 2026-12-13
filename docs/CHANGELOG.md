@@ -2,6 +2,11 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.22 — Walk-forward replay
+
+- `scripts/run_walkforward.py` replays point-in-time ranks through the honest fill rules and reports expectancy, win rate, profit factor, drawdown, and the same numbers by rank, Market Activity band, and entry hour, versus a random set of nets.
+- Intraday bars come from Polygon/Massive when `MASSIVE_API_KEY` or `POLYGON_API_KEY` is set, otherwise from yfinance. The report does not change any threshold.
+
 ## 0.9.21 — Scaling policy
 
 - Under $25,000 settled, the book takes one position sized from the whole settled pool.
