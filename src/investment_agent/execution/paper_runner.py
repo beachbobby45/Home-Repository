@@ -503,7 +503,21 @@ def _process_arm(
             upsert_session_log(conn, row)
             return {"account_name": account_name, "log": row}
 
-    cash_for_entry = deployable_cash(conn, account_name)
+    from investment_agent.execution.scaling_policy import (
+        load_previous_slots,
+        resolve_slots,
+        slot_budgets,
+    )
+
+    if account_name == ACCOUNT_GATE:
+        scale = resolve_slots(conn, float(bal["settled_cash"]))
+    else:
+        slots_now = load_previous_slots(conn)
+        scale = {
+            "slots": slots_now,
+            "budgets": slot_budgets(float(bal["settled_cash"]), slots_now),
+        }
+    cash_for_entry = min(deployable_cash(conn, account_name), float(scale["budgets"][0]))
     if not (existing and existing.get("filled")):
         halt = _loss_halt(conn, account_name, day, float(bal["equity"]))
         if halt is not None:
@@ -858,6 +872,24 @@ def run_paper_tick(
             } for r in results],
         )
 
+    second_leg = None
+    from investment_agent.execution.scaling_policy import load_previous_slots, maybe_second_leg
+
+    if load_previous_slots(conn) >= 2:
+        scored = candidates_from_selection(primary_signal.get("selection"))
+        rank2 = next((row for row in scored if int(row.get("rank") or 0) == 2), None)
+        gate_done = get_session_log(conn, day, ACCOUNT_GATE) or {}
+        if rank2 and gate_done.get("filled") and gate_done.get("entry_price"):
+            second_leg = maybe_second_leg(
+                conn,
+                session_date=day,
+                account_name=ACCOUNT_GATE,
+                candidate=rank2,
+                bars=_bars_for(rank2.get("ticker")),
+                settled_before=float(gate_done.get("settled_cash_before") or 0),
+                first_buy_cost=float(gate_done["shares"] or 0) * float(gate_done["entry_price"]),
+            )
+
     return {
         "ok": True,
         "session_date_et": day,
@@ -881,6 +913,7 @@ def run_paper_tick(
         "paper_audit_id": audit_id,
         "fill_mode": resolve_fill_mode(),
         "shadow_ranks": shadow,
+        "second_leg": second_leg,
     }
 
 

@@ -2,6 +2,13 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.21 — Scaling policy
+
+- Under $25,000 settled, the book takes one position sized from the whole settled pool.
+- At $25,000 or more it may take two, split 60/40 by rank. Each leg still has the $50 stop-risk cap and the Risk Engine limits.
+- The second buy cannot use the first trade's same-day proceeds.
+- The book drops back to one position only after settled cash falls below $22,500.
+
 ## 0.9.20 — Settled-cash gate
 
 - Deployable cash is settled cash minus cash reserved for a pending buy. Broker buying power is ignored. Sale proceeds still settle on the next NYSE session, now skipping weekends and the 2026–2027 full-day holidays.
