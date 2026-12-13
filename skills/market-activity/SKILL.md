@@ -46,12 +46,14 @@ description: Phase 1B Market Activity Engine — 0–100 day score, TRADE/NO TRA
 |-----------|-------:|-----------|
 | Market direction | 20% | SPY/QQQ/DIA |
 | Market volume | 15% | snapshot proxy |
-| Market breadth | 15% | n/a v0 |
+| Market breadth | 15% | R1000 quotes + daily bars; out of the gate unless `MARKET_ACTIVITY_FULL_COMPONENTS` is on |
 | Volatility | 10% | VIX |
 | Momentum | 15% | daily bars |
 | Sector participation | 10% | sector ETF RS |
-| VWAP/trend | 10% | n/a v0 |
+| VWAP/trend | 10% | SPY/QQQ 5-minute bars; out of the gate unless `MARKET_ACTIVITY_FULL_COMPONENTS` is on |
 | News/catalysts | 5% | macro flag |
+
+The flag defaults off. With it off, the gate score is the original six components. Breadth and VWAP are still computed, stored, and shown. Thresholds are unchanged.
 
 ## Evaluation schedule (ET)
 

@@ -2,6 +2,15 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.29 — Breadth and VWAP in shadow
+
+- Market breadth is scored from the Russell 1000 universe already on disk: the share of names up versus the previous close, the share above the 20-day and 50-day averages, and new 20-day highs versus lows. It needs a fresh quote for at least 60% of the universe, from the same pre-market / open / 9:45 snapshot slot the index read uses. Otherwise it is left out.
+- VWAP for SPY and QQQ uses today's 5-minute bars from the same free yfinance fetch the paper fills already use. The score is price versus that VWAP and whether the VWAP itself is rising or falling. It is left out before the open, on a closed day, or when the bars are missing.
+- Both numbers are stored next to the original six-part score. The gate that allows or blocks a day still uses the six-part score unless `MARKET_ACTIVITY_FULL_COMPONENTS` is turned on. That flag defaults off. Ops Today shows the six-part score and the eight-part shadow score side by side, plus the breadth and VWAP detail. On a closed day the Market Activity number is labeled as the last close read.
+- `scripts/market_activity_shadow_compare.py` prints, for stored sessions, the six-part score, the eight-part score, and whether the day-gate verdict would have differed. yfinance only keeps about 60 days of 5-minute bars, so older sessions have no VWAP unless a full score was already stored.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. The six existing Market Activity weights are unchanged. The dashboard still binds to 127.0.0.1.
+
 ## 0.9.28 — Tier-lot position size
 
 - A paper account under $15,000 sits in the $10K tier ($150). The buy is sized on that $10,000 lot, not on every dollar of cash. The sell stays 1.50% above the entry and the stop stays 0.75% below it, so reward-to-risk stays 2.0. The dollar result is shares times price times 1.50%. Whole shares stay, and the $50 stop-risk cap still cuts the share count.

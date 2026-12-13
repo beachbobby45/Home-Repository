@@ -72,8 +72,8 @@ def _fresh(**overrides):
 
 class FreshnessRuleTests(unittest.TestCase):
     def test_disk_version_matches_the_running_package(self) -> None:
-        self.assertEqual(__version__, "0.9.28")
-        self.assertEqual(read_code_version(), "0.9.28")
+        self.assertEqual(__version__, "0.9.29")
+        self.assertEqual(read_code_version(), "0.9.29")
         self.assertEqual(MIN_FILLS, 50)
 
     def test_market_hours_uses_a_15_minute_quote_limit(self) -> None:
@@ -570,6 +570,47 @@ class TodayViewTests(unittest.TestCase):
         direct = build_freshness(self.conn, now=et(2026, 12, 12, 11, 0))
         self.assertIn("quotes", direct)
         self.assertIn("metrics", direct)
+
+    def test_closed_day_labels_market_activity_as_last_close_read(self) -> None:
+        day = "2026-12-11"
+        set_day_gate_mode(self.conn, "produce")
+        self._seed_names(day, score=72, allow=True, bull=True, blocked=False)
+        detail = json.dumps(
+            {
+                "market_breadth": {"summary": "8 up, 2 down"},
+                "vwap_trend": {"summary": "SPY above VWAP"},
+            }
+        )
+        self.conn.execute(
+            """
+            UPDATE market_activity_evaluations
+            SET v0_score = 72, full_score = 68, gate_source = 'v0',
+                components_json = ?, component_detail_json = ?
+            WHERE session_date_et = ?
+            """,
+            ('{"market_breadth": 61, "vwap_trend": 55}', detail, day),
+        )
+        self._commit()
+        closed = build_today_view(self.conn, now=et(2026, 12, 12, 11, 0))
+        panel = closed["market_activity_panel"]
+        self.assertEqual(panel["reading_label"], "Last close read (2026-12-11)")
+        self.assertIn("Last close read (2026-12-11)", closed["reason"])
+        self.assertEqual(panel["v0_score"], 72)
+        self.assertEqual(panel["full_score"], 68)
+        self.assertEqual(panel["gate_using"], "6-part score")
+        self.assertIn("8 up, 2 down", panel["breadth_summary"])
+        self.assertIn("SPY above VWAP", panel["vwap_summary"])
+        live = build_today_view(self.conn, now=et(2026, 12, 11, 10, 30))
+        self.assertIsNone(live["market_activity_panel"]["reading_label"])
+        self.assertNotIn("Last close read", live["reason"])
+        html = (ROOT / "src/investment_agent/dashboard/templates/dashboard.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Gate score (6 parts)", html)
+        self.assertIn("Full score (8 parts, shadow)", html)
+        self.assertIn('id="today-market"', html)
+        self.assertNotIn("Breadth: ${breadth}", html)
+        self.assertNotIn("VWAP: ${vwap}", html)
 
 
 if __name__ == "__main__":
