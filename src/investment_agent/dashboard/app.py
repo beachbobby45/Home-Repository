@@ -158,6 +158,13 @@ from investment_agent.execution.ops_audit import (
     log_test_suite_results,
 )
 from investment_agent.execution.paper_sim import resolve_fill_mode
+from investment_agent.dashboard.readouts import (
+    go_live_checklist,
+    honest_vs_stored,
+    paper_end_2026,
+    random_control_strip,
+    settled_cash_readout,
+)
 from investment_agent.funding_plan import build_funding_plan_payload
 from investment_agent.trade_proposal import (
     REJECTION_REASONS,
@@ -953,6 +960,36 @@ def api_paper_scoreboard(conn=Depends(_db)) -> dict[str, Any]:
 def api_paper_shadow(conn=Depends(_db)) -> dict[str, Any]:
     """Zero-capital outcomes for prep ranks #1, #2, and #3."""
     return shadow_rank_report(conn)
+
+
+@app.get("/api/paper/honest-vs-stored")
+def api_paper_honest_vs_stored(conn=Depends(_db)) -> dict[str, Any]:
+    """Stored vs honest paper P&L. Read-only; does not fetch bars or write."""
+    return honest_vs_stored(conn)
+
+
+@app.get("/api/paper/go-live-checklist")
+def api_paper_go_live_checklist(conn=Depends(_db)) -> dict[str, Any]:
+    """Go-live criteria with live values. Read-only."""
+    return go_live_checklist(conn)
+
+
+@app.get("/api/paper/settled-cash")
+def api_paper_settled_cash(conn=Depends(_db)) -> dict[str, Any]:
+    """Settled vs unsettled cash, T+1 dates, and scaling state. Read-only."""
+    return settled_cash_readout(conn)
+
+
+@app.get("/api/paper/random-control")
+def api_paper_random_control(conn=Depends(_db)) -> dict[str, Any]:
+    """Stored strategy vs random-control comparison. Read-only."""
+    return random_control_strip(conn)
+
+
+@app.get("/api/plan/paper-end-2026")
+def api_plan_paper_end_2026(conn=Depends(_db)) -> dict[str, Any]:
+    """2026 paper end on stored and honest bases. Read-only."""
+    return paper_end_2026(conn)
 
 
 @app.get("/api/paper/sessions")

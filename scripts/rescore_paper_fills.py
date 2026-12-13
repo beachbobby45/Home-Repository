@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from investment_agent.backtest import _group_bars_by_date  # noqa: E402
 from investment_agent.db import connect, init_db  # noqa: E402
+from investment_agent.dashboard.readouts import persist_honest_rescore  # noqa: E402
 from investment_agent.execution.paper_rescore import rescore_logged_fills  # noqa: E402
 from investment_agent.providers.yfinance_bars import get_intraday_bars  # noqa: E402
 
@@ -66,6 +67,9 @@ def main() -> int:
             account_name=args.account,
             since=args.since,
         )
+        # Dashboard reads this later. The GET route does not write it.
+        if persist_honest_rescore(conn, summary):
+            conn.commit()
     finally:
         conn.close()
 

@@ -807,16 +807,34 @@ def paper_scoreboard(
         }
 
     primary = arms[ACCOUNT_GATE]
+    # Display bar matches go_live. The 30-fill reading stays only on legacy_paper_pass.
+    from investment_agent.execution.go_live import (
+        EARLIEST_LIVE_DATE,
+        FILL_PROGRESS_TARGET,
+        MAX_CONTROL_P_VALUE,
+        MAX_DRAWDOWN_PCT,
+        MIN_FILLS,
+        MIN_PROFIT_FACTOR,
+    )
+
+    legacy_min_fills = 30
     criteria = {
-        "min_fills": 30,
-        "positive_expectancy": True,
-        "max_drawdown_pct": 10.0,
-        "beat_all_signals_optional": True,
-        "beat_random_control": True,
+        "min_fills": MIN_FILLS,
+        "fill_progress_target": FILL_PROGRESS_TARGET,
+        "expectancy_lower_90_above": 0,
+        "win_rate_lower_bound_above_breakeven": True,
+        "min_profit_factor": MIN_PROFIT_FACTOR,
+        "max_control_p_value": MAX_CONTROL_P_VALUE,
+        "max_drawdown_pct": MAX_DRAWDOWN_PCT,
+        "weekly_principal_up": True,
+        "ops_clean": True,
+        "earliest_live_date": EARLIEST_LIVE_DATE.isoformat(),
+        "written_go": True,
+        "legacy_min_fills": legacy_min_fills,
     }
-    pass_fills = primary["fills"] >= criteria["min_fills"]
+    pass_fills = primary["fills"] >= legacy_min_fills
     pass_exp = (primary["expectancy_per_fill"] or 0) > 0
-    pass_dd = primary["drawdown_pct_from_start"] <= criteria["max_drawdown_pct"]
+    pass_dd = primary["drawdown_pct_from_start"] <= MAX_DRAWDOWN_PCT
 
     from investment_agent.execution.random_control import get_random_control_summary
 
@@ -841,6 +859,11 @@ def paper_scoreboard(
     from investment_agent.execution.go_live import assess_go_live
 
     go_live = assess_go_live(conn, since=since, until=until)
+    from investment_agent.dashboard.readouts import honest_vs_stored
+
+    compared = honest_vs_stored(conn)
+    honest_block = compared.get("honest") if compared.get("available") else None
+    honest_fills = None if not isinstance(honest_block, dict) else honest_block.get("fills")
     return {
         "window": {"since": since, "until": until},
         "primary_arm": ACCOUNT_GATE,
@@ -854,6 +877,9 @@ def paper_scoreboard(
         },
         "random_control": rc,
         "legacy_paper_pass": pass_fills and pass_exp and pass_dd,
+        "stored_fills": primary["fills"],
+        "honest_fills": honest_fills,
+        "honest_status": compared.get("status"),
         "go_live": go_live,
         "paper_pass": go_live["paper_pass"],
         "notes": notes,

@@ -2,6 +2,18 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.25 — Honest accounting on the dashboard
+
+- Ops and Account show stored paper P&L next to the honest rescore (fills, wins, net, voided same-bar wins). The card reads a saved rescore or bars already stored on the session log. It does not fetch bars. Until a rescore exists it says "not yet rescored". Stored paper P&L still includes untrusted same-bar wins. The go-live fill count and the scoreboard show the stored count and the honest count side by side.
+- The scoreboard `criteria` payload and the funding-plan review line describe the current go-live bar (50 fills toward 100, and the rest of that list). `legacy_paper_pass` still uses the older 30-fill reading. Go-live math is unchanged.
+- `scripts/rescore_paper_fills.py` saves that compact result so the card can show it.
+- Account lists each go-live criterion with its live value and PASS or FAIL.
+- Account shows settled vs unsettled cash, T+1 release dates, how many trades settled cash can fund, and whether the book is on one or two positions.
+- Ops shows the stored strategy vs random-control comparison. With no saved summary it says "not run yet". The shadow rank strip says "no shadow data yet" when `paper_shadow_ranks` is empty.
+- Plan shows the 2026 paper end on both the stored and honest basis. 2027 Begin stays $15,000.
+
+Strategy thresholds are unchanged: Opportunity floor, Market Activity bands, confirmation, 1.50% / 0.75% exits, the $50 stop-risk cap, and the Risk Engine limits.
+
 ## 0.9.23 — Robinhood adapter skeleton
 
 - `RobinhoodMcpClient` speaks the Robinhood trading MCP tools through an injected transport. It reviews an order before placing it, reuses one client order id per logical order, backs off on HTTP 429, and writes a redacted audit log.

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-__version__ = "0.9.23"
-__release_name__ = "plan robinhood adapter locked"
-__release_tag__ = "v0.9.23-robinhood-mcp-skeleton"
+__version__ = "0.9.25"
+__release_name__ = "honest accounting on the dashboard"
+__release_tag__ = "v0.9.25-honest-accounting"
 
 
 def version_info() -> dict[str, str]:
