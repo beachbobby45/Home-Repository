@@ -79,6 +79,7 @@
           <div class="verdict-badge" id="today-badge">—</div>
           <p class="today-reason" id="today-reason">Loading…</p>
         </div>
+        <div class="today-ma" id="today-market"></div>
         <div class="table-wrap">
           <table class="data-table" id="today-picks">
             <thead><tr>
@@ -1596,13 +1597,19 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         momentum: "Momentum",
         sector_participation: "Sector participation",
         news_catalysts: "News / catalysts",
-        market_breadth: "Market breadth (n/a v0)",
-        vwap_trend: "VWAP / trend (n/a v0)",
+        market_breadth: "Market breadth",
+        vwap_trend: "VWAP / trend",
       };
+      const detail = ma?.component_detail || {};
       const entries = Object.keys(labels).map((key) => {
         const val = components[key];
         const text = val == null ? "n/a" : `${val}/100`;
-        return `<div class="ma-breakdown-item"><span>${labels[key]}</span><strong>${text}</strong></div>`;
+        const block = detail[key];
+        const sub = block && block.summary
+          ? `<span class="ma-sub">${escText(block.summary)}</span>`
+          : "";
+        const wide = sub ? " ma-breakdown-wide" : "";
+        return `<div class="ma-breakdown-item${wide}"><span>${labels[key]}</span><strong>${text}</strong>${sub}</div>`;
       });
       grid.innerHTML = entries.join("");
       panel.hidden = !ma;
@@ -1661,11 +1668,23 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       const exit = ma.exit_alert
         ? `<span class="ma-exit">Exit alert — sell at market if holding</span>`
         : "";
+      const readPrefix = ma.reading_label ? `${escText(ma.reading_label)} · ` : "";
+      const source = ma.gate_source || "v0";
+      const v0Text = ma.v0_score == null ? `${score}/100` : `${ma.v0_score}/100`;
+      const fullText = ma.full_score == null ? "n/a" : `${ma.full_score}/100`;
+      const using = source === "full"
+        ? "Gate is using the full score (8 parts)."
+        : "Gate is using the 6-part score.";
       el.innerHTML = `
         <div class="market-activity-head">
           <span class="market-activity-title">Market Activity</span>
-          <span class="market-activity-score ${cls}">${score}/100 · ${band}${gateNote}</span>
+          <span class="market-activity-score ${cls}">${readPrefix}${score}/100 · ${band}${gateNote}</span>
           ${modeChip}${bull}${exit}
+        </div>
+        <div class="ma-score-pair">
+          <span>Gate score (6 parts): <strong>${v0Text}</strong></span>
+          <span>Full score (8 parts, shadow): <strong>${fullText}</strong></span>
+          <span>${using}</span>
         </div>
         <div class="brief ma-summary">${ma.summary || ""}</div>`;
     }
@@ -2238,6 +2257,32 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       warn.innerHTML = escText(warnings.join(" ")) + setup;
     }
 
+    function renderTodayMarket(panel) {
+      const el = document.getElementById("today-market");
+      if (!el) return;
+      if (!panel) {
+        el.innerHTML = "";
+        return;
+      }
+      const v0 = panel.v0_score == null ? "n/a" : `${panel.v0_score}/100`;
+      const full = panel.full_score == null ? "n/a" : `${panel.full_score}/100`;
+      const using = panel.gate_using ? `Gate is using the ${panel.gate_using}.` : "";
+      const read = panel.reading_label
+        ? `<div class="ma-reading">${escText(panel.reading_label)}</div>`
+        : "";
+      const breadth = panel.breadth_summary ? escText(panel.breadth_summary) : "Breadth: n/a";
+      const vwap = panel.vwap_summary ? escText(panel.vwap_summary) : "VWAP: n/a";
+      el.innerHTML = `
+        ${read}
+        <div class="ma-score-pair">
+          <span>Gate score (6 parts): <strong>${v0}</strong></span>
+          <span>Full score (8 parts, shadow): <strong>${full}</strong></span>
+          <span>${escText(using)}</span>
+        </div>
+        <div class="brief">${breadth}</div>
+        <div class="brief">${vwap}</div>`;
+    }
+
     function renderToday(data) {
       const reason = document.getElementById("today-reason");
       const badge = document.getElementById("today-badge");
@@ -2248,6 +2293,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       badge.textContent = data.verdict || "—";
       badge.className = "verdict-badge " + (go ? "go" : "no_go");
       reason.textContent = data.reason || "";
+      renderTodayMarket(data.market_activity_panel);
       if (asof) {
         asof.textContent = `Calendar ${data.session_date_et || "—"} · picks from ${data.picks_session_date_et || "—"}`;
       }

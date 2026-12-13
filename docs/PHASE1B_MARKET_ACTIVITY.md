@@ -32,6 +32,10 @@ Human                          → execute E*TRADE + journal
 | VWAP/trend confirmation | 10% | **n/a** — open+time proxy |
 | News/catalysts | 5% | Macro headline flag |
 
+### Shadow components (v0.9.29)
+
+Breadth and VWAP are computed and stored. They are not part of the gate score unless `MARKET_ACTIVITY_FULL_COMPONENTS` is on. That flag defaults off. Nominal weights and the bands below are unchanged.
+
 ### Bands → authorization
 
 | Score | Label | Action |
