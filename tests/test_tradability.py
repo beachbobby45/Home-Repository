@@ -33,8 +33,9 @@ def test_nflx_mon_aug3_open_entry_not_tradable():
     result = _assess(72.77, quote, avg_range_pct=3.0)
     assert result["verdict"] == "NOT_TRADABLE"
     assert result["max_net_at_day_high"] is not None
-    # With RH $0 fees the day-high *could* have paid $150; blockers are missed window / stop.
-    assert result["max_net_at_day_high"] >= 150.0
+    # The $50 stop-risk cap sizes the day-high dollar win. Blockers are the missed window / stop.
+    assert result["plan"]["stop_risk_dollars"] <= 50.01
+    assert result["plan"]["target_pct"] == 1.5
     assert any("already touched" in b or "stop" in b.lower() for b in result["blockers"])
 
 

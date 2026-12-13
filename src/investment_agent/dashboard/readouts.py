@@ -574,6 +574,23 @@ def _rank_names(conn: sqlite3.Connection, day: str) -> list[str]:
     return names
 
 
+_GENERIC_PROPOSE = {
+    "propose_failed",
+    "no top pick available to propose",
+    "no top pick",
+    "waiting for morning prep / top pick",
+}
+
+
+def _generic_propose_detail(detail: str) -> bool:
+    text = detail.strip().lower()
+    if not text:
+        return True
+    if text in _GENERIC_PROPOSE:
+        return True
+    return text.startswith("waiting for morning")
+
+
 def why_no_fill(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, Any]:
     """Display reason for an unfilled paper session. Does not rewrite the log."""
     from datetime import date
@@ -609,6 +626,15 @@ def why_no_fill(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, Any]
         ticker = str(row.get("ticker") or "").upper()
         if ticker and ticker not in names:
             names = [ticker, *names]
+        if not _generic_propose_detail(detail):
+            # The log already has the Risk Engine rule, the R:R, or the gate.
+            out["why_no_fill"] = detail.strip()
+            if names:
+                out["why_no_fill_note"] = (
+                    f"Rank snapshot lists {', '.join(names[:3])}. "
+                    "The session log was not rewritten."
+                )
+            return out
         note = None
         if names:
             said = detail or scenario or "propose_failed"

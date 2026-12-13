@@ -2,6 +2,14 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.28 — Tier-lot position size
+
+- A paper account under $15,000 sits in the $10K tier ($150). The buy is sized on that $10,000 lot, not on every dollar of cash. The sell stays 1.50% above the entry and the stop stays 0.75% below it, so reward-to-risk stays 2.0. The dollar result is shares times price times 1.50%. Whole shares stay, and the $50 stop-risk cap still cuts the share count.
+- When a proposal fails, the session log stores the reason (the Risk Engine rule, the reward-to-risk figure, or the gate). Ops Today shows that reason in the why column.
+- The paper worker writes no pick and no session row on a weekend or an NYSE holiday. A pick belongs to the next trading day.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch.
+
 ## 0.9.27 — Today view on the dashboard
 
 - Ops opens with a Today panel: GO or NO TRADE in plain words (Market Activity against the current mode's floor, SPY 20-day return, VIX, and the kill switch), the stored top 3 with entry, target, stop, shares, and the why / no-fill reason, settled cash and the next T+1 release, today's and this week's gate-book P&L, fills against the 50-fill bar, and the honest-versus-stored line.

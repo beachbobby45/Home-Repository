@@ -10,10 +10,8 @@ from investment_agent.account import build_dashboard_summary, get_setting, set_s
 from investment_agent.finance import (
     DEFAULT_BUY_FEE,
     DEFAULT_SELL_FEE,
-    daily_profit_target,
+    position_notional,
     round_trip_fees,
-    sell_price_for_net_target,
-    target_move_pct,
     weekly_production_target,
 )
 from investment_agent.journal import (
@@ -27,7 +25,12 @@ from investment_agent.journal import (
 )
 from investment_agent.period_screener import build_ranked_candidates
 from investment_agent.regime import REGIME_SYMBOLS
-from investment_agent.strategy import ENTRY_DELAY_MINUTES, ENTRY_WINDOW_ET, STOP_PCT
+from investment_agent.strategy import (
+    ENTRY_DELAY_MINUTES,
+    ENTRY_WINDOW_ET,
+    STOP_PCT,
+    size_position_at_entry,
+)
 from investment_agent.dollar_target import load_dollar_history
 from investment_agent.pullback_entry import (
     LIMIT_FILL_DEADLINE,
@@ -81,10 +84,11 @@ def _pullback_plan_for_row(
     )
     if not session_open or session_open <= 0:
         return {}
+    # Lot, not the whole cash balance. The pullback plan then prices 1.50% / 0.75%.
     return compute_pullback_trade_plan(
         session_open=session_open,
         avg_range_pct=avg_range,
-        deploy_dollar=deploy,
+        deploy_dollar=position_notional(deploy),
         net_target=net_target,
     )
 
@@ -100,20 +104,21 @@ def _assess_pick_tradability(
 ) -> tuple[dict, dict, dict]:
     """Return (pullback_plan, tradability, dollar_history dict)."""
     avg_range = float(row.get("avg_range_pct") or 0) or None
-    plan = _pullback_plan_for_row(row, quote, deploy=deploy, net_target=net_target)
+    lot = position_notional(deploy)
+    plan = _pullback_plan_for_row(row, quote, deploy=lot, net_target=net_target)
     limit_entry = plan.get("limit_buy_price") or plan.get("entry_price")
     hist = load_dollar_history(
         conn,
         row["ticker"],
         end_date=today_et_str(),
-        deploy_dollar=deploy,
+        deploy_dollar=lot,
         net_target=net_target,
         avg_range_pct=avg_range,
     )
     tradability = assess_entry_tradability(
         quote=quote,
         entry_price=limit_entry or float(row.get("last_quote") or 0),
-        deploy_dollar=deploy,
+        deploy_dollar=lot,
         net_target=net_target,
         avg_range_pct=avg_range,
         dollar_history=hist,
@@ -664,39 +669,36 @@ def compute_trade_plan(
     net_target: float | None = None,
     stop_pct: float = STOP_PCT,
 ) -> dict:
-    """Shares, Growth-Plan sell price, stop price, and net P&L at each exit."""
-    if entry_price <= 0 or deploy_dollar <= 0:
+    """Shares, 1.50% sell, 0.75% stop, and the dollar result of that price move.
+
+    ``deploy_dollar`` is the account cash. Shares are bought with
+    min(cash, tier lot), then cut so the 0.75% stop risks at most $50.
+    ``net_target`` is not the sell price — the dollar result follows the shares.
+    """
+    _ = (net_target, stop_pct)
+    sized = size_position_at_entry(entry_price, deploy_dollar)
+    if not sized:
         return {}
-    shares = int((deploy_dollar - buy_fee) / entry_price)
-    if shares <= 0:
-        return {}
-    daily_goal = net_target if net_target is not None else daily_profit_target(deploy_dollar)
-    stop_px = entry_price * (1 - stop_pct / 100)
-    target_px = sell_price_for_net_target(
-        entry_price=entry_price,
-        shares=shares,
-        net_target=daily_goal,
-        buy_fee=buy_fee,
-        sell_fee=sell_fee,
-    )
-    target_px = round(target_px, 2)
-    notional = shares * entry_price
-    total_cost = notional + buy_fee
-    net_at_target = round(shares * (target_px - entry_price) - buy_fee - sell_fee, 2)
-    net_at_stop = round(shares * (stop_px - entry_price) - buy_fee - sell_fee, 2)
+    shares = int(sized["shares"])
+    entry = float(sized["entry_price"])
+    # Fees stay on the returned plan. Robinhood commission is $0, so they do
+    # not move the 1.50% price or the share count.
     return {
-        "entry_price": round(entry_price, 2),
+        "entry_price": entry,
         "shares": shares,
-        "notional": round(notional, 2),
-        "total_cost": round(total_cost, 2),
-        "target_price": target_px,
-        "stop_price": round(stop_px, 2),
-        "target_pct": round(target_move_pct(entry_price, target_px), 2),
-        "stop_pct": stop_pct,
-        "net_target": round(daily_goal, 2),
-        "net_at_target": net_at_target,
-        "net_at_stop": net_at_stop,
+        "notional": sized["notional"],
+        "sizing_notional": sized["sizing_notional"],
+        "total_cost": round(float(sized["notional"]) + buy_fee, 2),
+        "target_price": sized["target_price"],
+        "stop_price": sized["stop_price"],
+        "target_pct": sized["target_pct"],
+        "stop_pct": sized["stop_pct"],
+        "net_target": sized["net_target"],
+        "net_at_target": round(float(sized["net_at_target"]) - buy_fee - sell_fee, 2),
+        "net_at_stop": round(float(sized["net_at_stop"]) - buy_fee - sell_fee, 2),
         "fees_round_trip": round_trip_fees(buy_fee, sell_fee),
+        "uncapped_shares": sized["uncapped_shares"],
+        "stop_risk_dollars": sized["stop_risk_dollars"],
     }
 
 
@@ -723,28 +725,23 @@ def validate_planned_trade(
         deploy = build_dashboard_summary(conn).tradable_cash
 
     if shares is not None and shares > 0:
-        remaining = max(day_status["daily_target"] - day_status.get("today_realized_net", 0), 0)
-        plan = compute_trade_plan(
-            entry_price=planned_price,
-            deploy_dollar=planned_price * shares + DEFAULT_BUY_FEE,
-            net_target=remaining or day_status["daily_target"],
-        )
-        plan["shares"] = int(shares)
-        plan["notional"] = round(planned_price * shares, 2)
-        plan["total_cost"] = round(plan["notional"] + DEFAULT_BUY_FEE, 2)
-        stop_px = planned_price * (1 - STOP_PCT / 100)
-        s = int(shares)
-        daily_goal = remaining or day_status["daily_target"]
-        target_px = sell_price_for_net_target(
-            entry_price=planned_price,
-            shares=s,
-            net_target=daily_goal,
-        )
-        plan["target_price"] = round(target_px, 2)
-        plan["stop_price"] = round(stop_px, 2)
-        plan["target_pct"] = round(target_move_pct(planned_price, target_px), 2)
-        plan["net_at_target"] = round(s * (target_px - planned_price) - DEFAULT_BUY_FEE - DEFAULT_SELL_FEE, 2)
-        plan["net_at_stop"] = round(s * (stop_px - planned_price) - DEFAULT_BUY_FEE - DEFAULT_SELL_FEE, 2)
+        # A typed share count cannot reopen the price target. 1.50% / 0.75% stay,
+        # and the count cannot exceed the $50 stop-risk cap.
+        plan = size_position_at_entry(planned_price, max(deploy, planned_price * float(shares)))
+        if plan:
+            capped = int(plan["shares"])
+            s = min(int(shares), capped)
+            if s < capped and s > 0:
+                scale = s / capped
+                plan = dict(plan)
+                plan["shares"] = s
+                plan["recommended_shares"] = s
+                plan["notional"] = round(planned_price * s, 2)
+                plan["net_target"] = round(float(plan["net_target"]) * scale, 2)
+                plan["net_at_target"] = plan["net_target"]
+                plan["net_at_stop"] = round(float(plan["net_at_stop"]) * scale, 2)
+                plan["stop_risk_dollars"] = round(float(plan["stop_risk_dollars"]) * scale, 2)
+            plan["total_cost"] = round(float(plan["notional"]) + DEFAULT_BUY_FEE, 2)
     else:
         remaining = max(day_status["daily_target"] - day_status.get("today_realized_net", 0), 0)
         plan = compute_trade_plan(
@@ -953,6 +950,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     now = now_et()
     phase = session_phase(now)
     summary = build_dashboard_summary(conn)
+    sizing_cash = position_notional(float(summary.tradable_cash or 0))
     day = today_et_str()
     today_net = compute_today_realized_net(conn, day)
     daily_target = summary.daily_target
@@ -1010,7 +1008,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     pick, skipped_picks = resolve_actionable_pick(
         conn,
         quotes=quotes,
-        deploy=summary.tradable_cash,
+        deploy=sizing_cash,
         net_target=net_for_plan,
         block_new_longs=summary.block_new_longs,
         confirmation_filter=confirmation_filter,
@@ -1034,7 +1032,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         pick={"ticker": pick["ticker"]} if pick else None,
         quotes=quotes,
         market_activity=market_activity,
-        deploy_dollar=float(summary.tradable_cash or 0),
+        deploy_dollar=sizing_cash,
         net_target=net_for_plan,
         block_new_longs=summary.block_new_longs,
         when=now,
@@ -1470,7 +1468,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         pick_detail = _build_pick_detail(
             pick,
             quote=pick_quote,
-            deploy=float(pick.get("suggested_size") or summary.tradable_cash),
+            deploy=float(pick.get("suggested_size") or sizing_cash),
             net_target=net_for_plan,
         )
         if pick_change is not None:
@@ -1546,7 +1544,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         plan, t, hist_dict = _assess_pick_tradability(
             row,
             quote,
-            deploy=float(row.get("suggested_size") or summary.tradable_cash),
+            deploy=float(row.get("suggested_size") or sizing_cash),
             net_target=net_for_plan,
             conn=conn,
             block_new_longs=summary.block_new_longs,
@@ -1566,7 +1564,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         second_pick_detail = _build_pick_detail(
             second_row,
             quote=second_quote,
-            deploy=float(second_row.get("suggested_size") or summary.tradable_cash),
+            deploy=float(second_row.get("suggested_size") or sizing_cash),
             net_target=net_for_plan,
         )
 

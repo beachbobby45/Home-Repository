@@ -14,22 +14,26 @@ from investment_agent.trading_day import compute_trade_plan
 
 def test_compute_trade_plan_growth_plan_150_net_at_10k():
     plan = compute_trade_plan(entry_price=100.0, deploy_dollar=10_000, net_target=150)
-    assert plan["shares"] == 100  # RH $0 buy fee → full deploy
+    # $50 / $0.75 stop = 66 shares. The 1.50% price is not the old $150 / 100 shares.
+    assert plan["shares"] == 66
     assert plan["stop_price"] == 99.25
-    assert plan["net_target"] == 150
-    assert plan["net_at_target"] >= 149
-    assert plan["net_at_target"] <= 151
-    assert plan["target_pct"] > 1.4
+    assert plan["target_price"] == 101.50
+    assert plan["target_pct"] == 1.5
+    assert plan["net_target"] == 99.0
+    assert plan["net_at_target"] == 99.0
     assert plan["fees_round_trip"] == 0.0
-    assert plan["net_at_stop"] < -70
+    assert plan["stop_risk_dollars"] <= 50
+    assert plan["net_at_stop"] == -49.5
 
 
 def test_compute_trade_plan_scales_pct_at_15k_150_bps():
     plan_10 = compute_trade_plan(entry_price=100.0, deploy_dollar=10_000, net_target=150)
     plan_15 = compute_trade_plan(entry_price=100.0, deploy_dollar=15_000, net_target=225)
-    # Same ~1.50% move at both sizes
-    assert abs(plan_15["target_pct"] - plan_10["target_pct"]) < 0.05
-    assert plan_15["net_target"] == 225
+    # Same 1.50% move at both tiers. At $100 the $50 cap binds both to 66 shares.
+    assert plan_15["target_pct"] == plan_10["target_pct"] == 1.5
+    assert plan_15["target_price"] == 101.50
+    assert plan_15["stop_price"] == 99.25
+    assert plan_15["shares"] == plan_10["shares"] == 66
 
 
 def test_compute_trade_plan_updates_with_price():
