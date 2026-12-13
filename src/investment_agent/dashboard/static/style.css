@@ -2755,6 +2755,63 @@ body.automation-stopped .auto-hero {
   vertical-align: middle;
 }
 
+.freshness-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  align-items: baseline;
+  max-width: 1280px;
+  margin: 0.65rem auto 0;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface2);
+  font-size: 0.78rem;
+}
+
+.freshness-bar.stale {
+  border-color: var(--red);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fecaca;
+}
+
+.freshness-item {
+  white-space: nowrap;
+}
+
+.freshness-warning {
+  flex-basis: 100%;
+  margin: 0.15rem 0 0;
+}
+
+.freshness-setup-link {
+  color: #fecaca;
+  font-weight: 700;
+}
+
+.today-panel {
+  margin-bottom: 0.75rem;
+}
+
+.today-verdict {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  margin: 0.35rem 0 0.75rem;
+}
+
+.today-reason {
+  margin: 0.15rem 0 0;
+  font-size: 0.95rem;
+}
+
+.today-why {
+  max-width: 22rem;
+  white-space: normal;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
 @media (max-width: 640px) {
   main, .app-main {
     padding: 1rem;

@@ -2,6 +2,14 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.27 — Today view on the dashboard
+
+- Ops opens with a Today panel: GO or NO TRADE in plain words (Market Activity against the current mode's floor, SPY 20-day return, VIX, and the kill switch), the stored top 3 with entry, target, stop, shares, and the why / no-fill reason, settled cash and the next T+1 release, today's and this week's gate-book P&L, fills against the 50-fill bar, and the honest-versus-stored line.
+- The header shows the newest quote, newest metrics, last screener run, and the running version next to the version in the code on disk. It turns red when quotes are stale for the session, metrics are older than one trading day, the server does not match the code (run `./scripts/hard_restart_dashboard_mac.sh`), or the 6:30 AM and 4:30 PM ingest schedule is not installed. A normal weekend or NYSE holiday is not flagged for quotes that still cover the last close.
+- Legacy panels stay where they are. Plan math and the trading rules are unchanged.
+
+Strategy thresholds are unchanged: Opportunity floor, Market Activity bands, confirmation, 1.50% / 0.75% exits, the $50 stop-risk cap, and the Risk Engine limits.
+
 ## 0.9.26 — Pick reasons on the dashboard
 
 - Pick cards, trade math, Capital Builder, the trade-target card, the tier ladder, funding notes, and the plan table show the stop-risk ceiling: about $100 at a 1.50% target and a 0.75% stop under the $50 cap. A model target above that ceiling is marked unreachable. The cap itself is unchanged.
