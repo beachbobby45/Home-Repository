@@ -840,6 +840,9 @@ def paper_scoreboard(
     else:
         notes += " Random control: inconclusive (need gate fills and control fills)."
 
+    from investment_agent.execution.go_live import assess_go_live
+
+    go_live = assess_go_live(conn, since=since, until=until)
     return {
         "window": {"since": since, "until": until},
         "primary_arm": ACCOUNT_GATE,
@@ -852,6 +855,8 @@ def paper_scoreboard(
             "random_control_ok": random_control_ok,
         },
         "random_control": rc,
-        "paper_pass": pass_fills and pass_exp and pass_dd,
+        "legacy_paper_pass": pass_fills and pass_exp and pass_dd,
+        "go_live": go_live,
+        "paper_pass": go_live["paper_pass"],
         "notes": notes,
     }

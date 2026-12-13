@@ -32,20 +32,27 @@ Manual checklist (same bar):
 
 ---
 
-## B. Paper pass criteria (§5.2) — all required
+## B. Paper pass criteria — all required
 
-Primary book = **gate_approved**. Also review **all_signals** for comparison.  
+Primary book = **gate_approved**. Also review **all_signals** and the zero-capital rank shadow.  
 Sizing for Dec = **$15,000** (~**$225** net target / trade at 1.50%).
+
+The dashboard scoreboard uses this bar. `paper_pass` is true only when every row passes. The old “30 fills and expectancy > 0” reading is kept on the payload as `legacy_paper_pass` and is not sufficient.
 
 | # | Criterion | Pass? | Evidence |
 |---|-----------|-------|----------|
-| 1 | ≥ **30 filled** paper trades (prefer trade-through fills) | ☐ | Scoreboard / session log |
-| 2 | **Positive expectancy** after fees on gate book | ☐ | Scoreboard / export |
-| 3 | Gate book **beats random-pick control** (same entry/exit/fees) | ☐ | `scripts/run_random_pick_control.py` |
-| 4 | Max drawdown on $15k paper book **≤ 10%** ($1,500) | ☐ | Risk / equity high-water |
-| 5 | Ops clean: ≤5 sessions/week; T+1 settled redeploy modeled | ☐ | Day-trade log / skips |
+| 1 | ≥ **50 filled** trades, with the count also shown against **100** | ☐ | Scoreboard `go_live.fills` |
+| 2 | **90% lower bound** on expectancy per fill **> 0** (one-sided normal) | ☐ | `expectancy_lower_90` |
+| 3 | **90% Wilson lower bound** on win rate **above break-even**, where break-even is `avg loss / (avg win + avg loss)` from the actual fills (~33.3% when winners are twice losers) | ☐ | `win_rate_lower_90` vs `break_even_win_rate` |
+| 4 | Profit factor **≥ 1.3** | ☐ | Gross wins / gross losses |
+| 5 | Gate book **beats the bootstrap random control at p < 0.10** | ☐ | `scripts/run_random_pick_control.py` |
+| 6 | Max drawdown on the equity path **≤ 10%** | ☐ | Peak-to-trough of starting cash plus filled nets |
+| 7 | **Positive week-over-week** slope of week-ending principal | ☐ | At least two ISO weeks |
+| 8 | Ops clean: known session statuses only, kill switch off | ☐ | Session log |
+| 9 | Calendar date **on or after 2027-01-04** | ☐ | Not before the earliest live date |
+| 10 | **Bob's written go** stored in app setting `bob_written_go` | ☐ | Empty until Bob writes it |
 
-**Fail → do not deposit live $15k.** Fix tooling or extend paper; do not “hope live is different.”
+**Fail → do not deposit live $15k.** Fix tooling or extend paper. Nothing in this checklist changes Opportunity, Market Activity, confirmation, the 1.50%/0.75% exits, the $50 stop, or the Risk Engine limits.
 
 ---
 

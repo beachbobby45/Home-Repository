@@ -2,6 +2,11 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.19 — Stricter go-live bar
+
+- The scoreboard passes only when the gate book has at least 50 fills (progress is also shown toward 100), the 90% lower bound on expectancy is above zero, the 90% lower bound on win rate is above the break-even rate from the actual average win and loss, profit factor is at least 1.3, the bootstrap control p-value is under 0.10, path drawdown is at most 10%, week-ending principal is trending up, ops are clean, the date is on or after 2027-01-04, and `bob_written_go` is set.
+- `legacy_paper_pass` keeps the older 30-fill reading. Strategy thresholds are unchanged.
+
 ## 0.9.18 — Top-3 shadow ledger
 
 - `paper_shadow_ranks` records a simulated outcome for prep ranks #1, #2, and #3 each session. It does not move settled cash. The cash books still trade one name per day.
