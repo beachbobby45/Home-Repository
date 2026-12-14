@@ -24,6 +24,26 @@ ET = ZoneInfo("America/New_York")
 PAPER_LABEL = "com.investment-agent.paper-worker"
 DASH_LABEL = "com.investment-agent.dashboard"
 MORNING_LABEL = "com.investment-agent.intraday.morning"
+QUOTES_LABEL = "com.investment-agent.quotes15m"
+
+
+def quotes_agent_check(loaded: bool | None) -> dict[str, Any]:
+    """Informational LaunchAgent check. Absence does not fail health.
+
+    ``loaded`` is None when launchctl is unavailable (not macOS).
+    """
+    if loaded is None:
+        detail = "skipped (not macOS)"
+    elif loaded:
+        detail = "loaded"
+    else:
+        detail = "not installed (optional)"
+    return {
+        "name": "quotes_15m",
+        "ok": True,
+        "detail": detail,
+        "informational": True,
+    }
 
 
 def _launchctl_loaded(label: str) -> bool:
@@ -80,6 +100,8 @@ def run_health_check(
         morning_ok = _launchctl_loaded(MORNING_LABEL)
         add("morning_prep_agent", morning_ok, "plist loaded" if morning_ok else "NOT loaded")
 
+        checks.append(quotes_agent_check(_launchctl_loaded(QUOTES_LABEL)))
+
         log_dir = Path.home() / "Library" / "Logs" / "investment-agent"
         paper_err = log_dir / "paper-worker.err.log"
         err_tail = _tail_log(paper_err, 20)
@@ -94,6 +116,7 @@ def run_health_check(
         add("dashboard", True, "skipped (not macOS)")
         add("morning_prep_agent", True, "skipped (not macOS)")
         add("paper_worker_logs", True, "skipped (not macOS)")
+        checks.append(quotes_agent_check(None))
 
     add(
         "paper_equity",
@@ -116,7 +139,7 @@ def run_health_check(
     else:
         add("rank_snapshot_today", True, "skipped (weekend or before 5:00 PT)")
 
-    failed = [c for c in checks if not c["ok"]]
+    failed = [c for c in checks if not c["ok"] and not c.get("informational")]
     overall = len(failed) == 0
     subject = (
         f"[Investment Agent] Health OK — {day}"

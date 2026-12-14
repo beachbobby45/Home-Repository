@@ -24,6 +24,7 @@ LAUNCHAGENT_SH = (
     "scripts/run_ingest_scheduled_mac.sh",
     "scripts/run_intraday_rhythm_mac.sh",
     "scripts/run_morning_health_mac.sh",
+    "scripts/run_quote_refresh_mac.sh",
 )
 
 # Shell scripts those jobs exec. Not launchd programs themselves.

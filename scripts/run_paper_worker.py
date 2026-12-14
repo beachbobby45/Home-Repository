@@ -102,8 +102,10 @@ def run_tick_or_skip(
 
 
 def _print_tick(result: dict, *, json_out: bool) -> None:
+    # launchd redirects stdout to a file. Without flush the tick line stays
+    # in the block buffer and paper-worker.out.log looks frozen for hours.
     if json_out:
-        print(json.dumps(result, indent=2, default=str))
+        print(json.dumps(result, indent=2, default=str), flush=True)
         return
     sig = result.get("signal") or {}
     bal = result.get("balances") or {}
@@ -115,7 +117,8 @@ def _print_tick(result: dict, *, json_out: bool) -> None:
         f"allow_trade={sig.get('allow_trade')} "
         f"gate_eq=${float(g.get('equity') or 0):.2f} "
         f"all_eq=${float(a.get('equity') or 0):.2f} "
-        f"ok={result.get('ok')}"
+        f"ok={result.get('ok')}",
+        flush=True,
     )
 
 

@@ -72,8 +72,8 @@ def _fresh(**overrides):
 
 class FreshnessRuleTests(unittest.TestCase):
     def test_disk_version_matches_the_running_package(self) -> None:
-        self.assertEqual(__version__, "0.9.33")
-        self.assertEqual(read_code_version(), "0.9.33")
+        self.assertEqual(__version__, "0.9.34")
+        self.assertEqual(read_code_version(), "0.9.34")
         self.assertEqual(MIN_FILLS, 50)
 
     def test_market_hours_uses_a_15_minute_quote_limit(self) -> None:
