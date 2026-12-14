@@ -17,6 +17,16 @@ class BrokerAccountSnapshot:
     fills: list[dict[str, Any]]
     raw: dict[str, Any] | None = None
     is_paper: bool = True
+    portfolio_value: float | None = None
+    settled_cash: float | None = None
+    unsettled_cash: float | None = None
+    snapshot_as_of: str | None = None
+    value_history: list[dict[str, Any]] | None = None
+    nickname: str | None = None
+    account_type: str | None = None
+    is_agentic: bool | None = None
+    is_default: bool | None = None
+    account_last4: str | None = None
 
 
 class BrokerClient(Protocol):

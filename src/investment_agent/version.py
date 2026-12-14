@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-__version__ = "0.9.29"
-__release_name__ = "breadth and VWAP shadow"
-__release_tag__ = "v0.9.29-breadth-vwap-shadow"
+__version__ = "0.9.30"
+__release_name__ = "robinhood account mirror"
+__release_tag__ = "v0.9.30-rh-account-mirror"
 
 
 def version_info() -> dict[str, str]:

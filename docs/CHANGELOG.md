@@ -2,6 +2,15 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.30 — Robinhood account mirror
+
+- The Account tab shows a read-only Robinhood mirror beside the paper ledger: account picker (agentic account first, default individual account read-only), portfolio value and value-history chart, settled and unsettled cash, buying power (display only), positions, and order history. The header reads "Robinhood as of" an Eastern Time. A STALE warning appears when that time is older than 10 minutes during market hours, or 2 hours otherwise. Until the first file arrives, the panel says "Awaiting first Robinhood snapshot".
+- Stock Bot writes `account_snapshot.json` in the private `beachbobby45/ia-results` repo. The paper worker's existing 60-second loop runs `scripts/pull_ia_results.sh` (`git pull --ff-only`, or clone with the Mac's existing git credentials) and loads the file. A missing repo is a warning. No new token, and no order placement. `EXECUTION_LIVE` stays 0.
+- The snapshot contract is `docs/ACCOUNT_SNAPSHOT_SCHEMA.md`. Account numbers longer than 4 digits are refused. The example fixture is labeled example data.
+- The execution design keeps the sell-OCO exit approved on 2026-12-13: one `place_advanced_order` after a buy fill, and the stop-market plus app-managed target only if that OCO is rejected.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. The six existing Market Activity weights are unchanged. Breadth and VWAP stay in shadow unless `MARKET_ACTIVITY_FULL_COMPONENTS` is on. The dashboard still binds to 127.0.0.1.
+
 ## 0.9.29 — Breadth and VWAP in shadow
 
 - Market breadth is scored from the Russell 1000 universe already on disk: the share of names up versus the previous close, the share above the 20-day and 50-day averages, and new 20-day highs versus lows. It needs a fresh quote for at least 60% of the universe, from the same pre-market / open / 9:45 snapshot slot the index read uses. Otherwise it is left out.

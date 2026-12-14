@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-12-11T15:15:00Z",
+  "source": "robinhood_mcp",
+  "example": true,
+  "label": "example data",
+  "accounts": [
+    {
+      "account_last4": "4821",
+      "nickname": "Agentic",
+      "type": "cash",
+      "is_agentic": true,
+      "is_default": false,
+      "balances": {
+        "portfolio_value": 15240.55,
+        "equity": 15240.55,
+        "cash": 10110.20,
+        "settled_cash": 8600.20,
+        "unsettled_cash": 1510.00,
+        "buying_power": 8600.20
+      },
+      "positions": [
+        {
+          "symbol": "AAPL",
+          "quantity": 20,
+          "avg_cost": 250.00,
+          "last_price": 256.50,
+          "market_value": 5130.00,
+          "day_return_dollars": 86.00,
+          "day_return_pct": 1.71,
+          "total_return_dollars": 130.00,
+          "total_return_pct": 2.60
+        }
+      ],
+      "orders": [
+        {
+          "order_id": "ex-ord-1002",
+          "symbol": "AAPL",
+          "side": "sell",
+          "type": "limit",
+          "quantity": 10,
+          "filled_quantity": 0,
+          "avg_fill_price": null,
+          "limit_price": 260.00,
+          "stop_price": null,
+          "state": "queued",
+          "created_at": "2026-12-11T15:10:00Z",
+          "updated_at": "2026-12-11T15:10:00Z"
+        },
+        {
+          "order_id": "ex-ord-1001",
+          "symbol": "AAPL",
+          "side": "buy",
+          "type": "limit",
+          "quantity": 20,
+          "filled_quantity": 20,
+          "avg_fill_price": 250.00,
+          "limit_price": 250.50,
+          "stop_price": null,
+          "state": "filled",
+          "created_at": "2026-12-11T14:35:00Z",
+          "updated_at": "2026-12-11T14:36:00Z"
+        }
+      ],
+      "value_history": [
+        {"ts": "2026-12-08T15:00:00Z", "portfolio_value": 14800.00},
+        {"ts": "2026-12-09T15:00:00Z", "portfolio_value": 14910.00},
+        {"ts": "2026-12-10T15:00:00Z", "portfolio_value": 15040.00},
+        {"ts": "2026-12-11T15:00:00Z", "portfolio_value": 15240.55}
+      ]
+    },
+    {
+      "account_last4": "1094",
+      "nickname": "Individual",
+      "type": "cash",
+      "is_agentic": false,
+      "is_default": true,
+      "balances": {
+        "portfolio_value": 4200.00,
+        "equity": 4200.00,
+        "cash": 3200.00,
+        "settled_cash": 3200.00,
+        "unsettled_cash": 0,
+        "buying_power": 3200.00
+      },
+      "positions": [
+        {
+          "symbol": "VOO",
+          "quantity": 2,
+          "avg_cost": 480.00,
+          "last_price": 500.00,
+          "market_value": 1000.00,
+          "day_return_dollars": 12.00,
+          "day_return_pct": 1.22,
+          "total_return_dollars": 40.00,
+          "total_return_pct": 4.17
+        }
+      ],
+      "orders": [],
+      "value_history": [
+        {"ts": "2026-12-10T15:00:00Z", "portfolio_value": 4100.00},
+        {"ts": "2026-12-11T15:00:00Z", "portfolio_value": 4200.00}
+      ]
+    }
+  ]
+}

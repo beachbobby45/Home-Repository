@@ -2842,6 +2842,113 @@ body.automation-stopped .auto-hero {
   font-size: 0.78rem;
 }
 
+.rh-as-of {
+  margin: 0.15rem 0 0.75rem;
+  font-weight: 600;
+}
+
+.rh-example {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid var(--amber);
+  color: var(--text);
+  border-radius: var(--radius);
+  padding: 0.55rem 0.75rem;
+  margin: 0 0 0.65rem;
+  font-weight: 600;
+}
+
+.rh-stale {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid var(--red);
+  color: var(--text);
+  border-radius: var(--radius);
+  padding: 0.55rem 0.75rem;
+  margin: 0 0 0.65rem;
+}
+
+.rh-stale strong {
+  color: var(--red);
+  letter-spacing: 0.06em;
+  margin-right: 0.4rem;
+}
+
+.rh-empty {
+  color: var(--muted);
+  padding: 1.25rem;
+}
+
+.rh-panel {
+  background: var(--surface);
+}
+
+.rh-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.rh-picker-row label {
+  color: var(--muted);
+}
+
+.rh-picker-row select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.4rem 0.55rem;
+  min-width: 16rem;
+}
+
+.rh-badge {
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.78rem;
+}
+
+.rh-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.75rem;
+}
+
+.rh-kpi {
+  background: #0f1419;
+  border-radius: 8px;
+  padding: 0.7rem 0.75rem;
+}
+
+.rh-kpi .metric {
+  display: block;
+  font-size: 1.15rem;
+  margin-top: 0.15rem;
+}
+
+.rh-chart-wrap {
+  background: #0f1419;
+  border-radius: 8px;
+  margin: 0.9rem 0 0.4rem;
+  padding: 0.35rem 0.25rem 0.15rem;
+}
+
+.rh-chart-wrap svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.rh-table-title {
+  margin: 1rem 0 0.35rem;
+  font-size: 0.95rem;
+}
+
+.rh-up { color: var(--green); }
+.rh-down { color: var(--red); }
+
 @media (max-width: 640px) {
   main, .app-main {
     padding: 1rem;

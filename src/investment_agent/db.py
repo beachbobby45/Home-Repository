@@ -412,6 +412,11 @@ CREATE TABLE IF NOT EXISTS broker_accounts (
   label TEXT,
   is_paper INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
+  nickname TEXT,
+  account_type TEXT,
+  is_agentic INTEGER,
+  is_default INTEGER,
+  account_last4 TEXT,
   UNIQUE(broker, external_account_id)
 );
 
@@ -423,6 +428,10 @@ CREATE TABLE IF NOT EXISTS broker_balances (
   equity REAL NOT NULL,
   cash REAL NOT NULL,
   buying_power REAL,
+  portfolio_value REAL,
+  settled_cash REAL,
+  unsettled_cash REAL,
+  snapshot_as_of TEXT,
   raw_json TEXT,
   FOREIGN KEY (broker_account_id) REFERENCES broker_accounts(id)
 );
@@ -439,6 +448,11 @@ CREATE TABLE IF NOT EXISTS broker_positions (
   qty REAL NOT NULL,
   avg_cost REAL,
   market_value REAL,
+  last_price REAL,
+  day_return_dollars REAL,
+  day_return_pct REAL,
+  total_return_dollars REAL,
+  total_return_pct REAL,
   raw_json TEXT,
   FOREIGN KEY (broker_account_id) REFERENCES broker_accounts(id)
 );
@@ -459,6 +473,7 @@ CREATE TABLE IF NOT EXISTS broker_orders (
   stop_price REAL,
   qty REAL,
   filled_qty REAL,
+  avg_fill_price REAL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   raw_json TEXT,
@@ -485,6 +500,19 @@ CREATE TABLE IF NOT EXISTS broker_fills (
 
 CREATE INDEX IF NOT EXISTS idx_broker_fills_session
   ON broker_fills(session_date_et, ticker);
+
+CREATE TABLE IF NOT EXISTS broker_value_history (
+  id INTEGER PRIMARY KEY,
+  broker_account_id INTEGER NOT NULL,
+  ts TEXT NOT NULL,
+  portfolio_value REAL NOT NULL,
+  snapshot_as_of TEXT,
+  FOREIGN KEY (broker_account_id) REFERENCES broker_accounts(id),
+  UNIQUE(broker_account_id, ts)
+);
+
+CREATE INDEX IF NOT EXISTS idx_broker_value_history_ts
+  ON broker_value_history(broker_account_id, ts);
 
 CREATE TABLE IF NOT EXISTS armed_plans (
   id INTEGER PRIMARY KEY,
@@ -537,6 +565,11 @@ CREATE TABLE IF NOT EXISTS broker_accounts (
   label TEXT,
   is_paper INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
+  nickname TEXT,
+  account_type TEXT,
+  is_agentic INTEGER,
+  is_default INTEGER,
+  account_last4 TEXT,
   UNIQUE(broker, external_account_id)
 );
 CREATE TABLE IF NOT EXISTS broker_balances (
@@ -547,6 +580,10 @@ CREATE TABLE IF NOT EXISTS broker_balances (
   equity REAL NOT NULL,
   cash REAL NOT NULL,
   buying_power REAL,
+  portfolio_value REAL,
+  settled_cash REAL,
+  unsettled_cash REAL,
+  snapshot_as_of TEXT,
   raw_json TEXT,
   FOREIGN KEY (broker_account_id) REFERENCES broker_accounts(id)
 );
@@ -561,6 +598,11 @@ CREATE TABLE IF NOT EXISTS broker_positions (
   qty REAL NOT NULL,
   avg_cost REAL,
   market_value REAL,
+  last_price REAL,
+  day_return_dollars REAL,
+  day_return_pct REAL,
+  total_return_dollars REAL,
+  total_return_pct REAL,
   raw_json TEXT,
   FOREIGN KEY (broker_account_id) REFERENCES broker_accounts(id)
 );
@@ -579,6 +621,7 @@ CREATE TABLE IF NOT EXISTS broker_orders (
   stop_price REAL,
   qty REAL,
   filled_qty REAL,
+  avg_fill_price REAL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   raw_json TEXT,
@@ -603,6 +646,17 @@ CREATE TABLE IF NOT EXISTS broker_fills (
 );
 CREATE INDEX IF NOT EXISTS idx_broker_fills_session
   ON broker_fills(session_date_et, ticker);
+CREATE TABLE IF NOT EXISTS broker_value_history (
+  id INTEGER PRIMARY KEY,
+  broker_account_id INTEGER NOT NULL,
+  ts TEXT NOT NULL,
+  portfolio_value REAL NOT NULL,
+  snapshot_as_of TEXT,
+  FOREIGN KEY (broker_account_id) REFERENCES broker_accounts(id),
+  UNIQUE(broker_account_id, ts)
+);
+CREATE INDEX IF NOT EXISTS idx_broker_value_history_ts
+  ON broker_value_history(broker_account_id, ts);
 CREATE TABLE IF NOT EXISTS armed_plans (
   id INTEGER PRIMARY KEY,
   plan_uuid TEXT NOT NULL UNIQUE,
@@ -638,6 +692,71 @@ CREATE TABLE IF NOT EXISTS pdt_day_trades (
 CREATE INDEX IF NOT EXISTS idx_pdt_day_trades_week
   ON pdt_day_trades(week_start_et);
 """
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def _ensure_robinhood_mirror_columns(conn: sqlite3.Connection) -> None:
+    """Add Robinhood mirror columns on databases created before the snapshot schema."""
+    names = {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "broker_accounts" in names:
+        for column, ddl in (
+            ("nickname", "TEXT"),
+            ("account_type", "TEXT"),
+            ("is_agentic", "INTEGER"),
+            ("is_default", "INTEGER"),
+            ("account_last4", "TEXT"),
+        ):
+            _ensure_column(conn, "broker_accounts", column, ddl)
+    if "broker_balances" in names:
+        for column, ddl in (
+            ("portfolio_value", "REAL"),
+            ("settled_cash", "REAL"),
+            ("unsettled_cash", "REAL"),
+            ("snapshot_as_of", "TEXT"),
+        ):
+            _ensure_column(conn, "broker_balances", column, ddl)
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_broker_balances_as_of
+              ON broker_balances(broker_account_id, snapshot_as_of)
+              WHERE snapshot_as_of IS NOT NULL
+            """
+        )
+    if "broker_positions" in names:
+        for column, ddl in (
+            ("last_price", "REAL"),
+            ("day_return_dollars", "REAL"),
+            ("day_return_pct", "REAL"),
+            ("total_return_dollars", "REAL"),
+            ("total_return_pct", "REAL"),
+        ):
+            _ensure_column(conn, "broker_positions", column, ddl)
+    if "broker_orders" in names:
+        _ensure_column(conn, "broker_orders", "avg_fill_price", "REAL")
+    if "broker_accounts" in names and "broker_value_history" not in names:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS broker_value_history (
+              id INTEGER PRIMARY KEY,
+              broker_account_id INTEGER NOT NULL,
+              ts TEXT NOT NULL,
+              portfolio_value REAL NOT NULL,
+              snapshot_as_of TEXT,
+              FOREIGN KEY (broker_account_id) REFERENCES broker_accounts(id),
+              UNIQUE(broker_account_id, ts)
+            );
+            CREATE INDEX IF NOT EXISTS idx_broker_value_history_ts
+              ON broker_value_history(broker_account_id, ts);
+            """
+        )
 
 
 def _migrate_market_activity_scores(conn: sqlite3.Connection) -> None:
@@ -795,6 +914,7 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
             "SELECT name FROM sqlite_master WHERE type='table' AND name='watchlist'"
         )
     }
+    _ensure_robinhood_mirror_columns(conn)
     if "watchlist" not in tables:
         return
     cols = {row[1] for row in conn.execute("PRAGMA table_info(watchlist)")}

@@ -249,7 +249,7 @@ The panel shows, per account:
 - An "as of" time from `broker_balances.captured_at`
 - A stale warning when that time is older than 10 minutes between 9:30 and 16:00 ET on a weekday, or older than 2 hours otherwise. The last figures stay on screen.
 
-`sync_account_snapshot` already stores equity, cash, buying power, position quantity, average cost, market value, orders, and fills. It has no columns for day return, total return, or a settled/unsettled split (`broker_balances.cash` is one number). The snapshot JSON carries `settled_cash`, `unsettled_cash`, `day_return`, and `total_return`. The poller maps `settled_cash` into `cash` and stores the other three inside `raw_json`. A later pull request can add columns. This document does not.
+The file contract approved by Bob on 2026-12-13 is [ACCOUNT_SNAPSHOT_SCHEMA.md](ACCOUNT_SNAPSHOT_SCHEMA.md). The loader stores settled and unsettled cash, per-position last price and day/total return, value history, and order history. The JSON sketch below is the earlier shape. The app accepts the schema document, not this sketch.
 
 Labels in the file are `agentic` for the account the trading tools target, and `other-1`, `other-2`, and so on for the rest. No account number is written. If the bot cannot tell which account the trading tools target, it writes no snapshot and alerts.
 
@@ -364,11 +364,12 @@ Stage A is split (2026-12-13). Increments that only read or mirror (`beachbobby4
 
 Resolved on 2026-12-13:
 
-1. The private results repository is `beachbobby45/ia-results`. It is private. Only the owner's account can read it. It holds `orders.jsonl` and `account_snapshot.json` only. This pull request does not create it.
+1. The private results repository is `beachbobby45/ia-results`. It is private. Only the owner's account can read it. It holds `orders.jsonl` and `account_snapshot.json` only. The app clones it with the Mac's existing git credentials (`IA_RESULTS_DIR`, default `~/ia-results`). No new token is added to this repo. This document does not create the repository.
 2. Stage A, when the order-webhook half is released, is review-only. `review_equity_order` and `review_advanced_order` simulate and do not place. Stage A does not use a held place order. The order-webhook half itself stays held until Bob approves it. The read-only half (that repository, the account-snapshot routine, and the Account tab mirror) proceeds now.
 3. The Agentic account is cash. It opened as limited margin by default, and Bob switched it to cash. Margin deselected is done. Trade approvals are on. The account is unfunded. Proposals placed while approvals are on expire at the end of the day. Agentic account settings are only fully available in the Robinhood mobile app: Agent Settings, via the connected agent, then Safety Controls.
 
 Still open:
+
 
 4. `MCP_TOOLS` has no separate index-quote tool. Name it if the bot is ever asked to fetch index quotes. Regime checks stay in the app. Gold and Level 2 stay out of scope.
 5. Non-agentic accounts are labeled `other-1`, `other-2`, and so on until the owner sets friendly names in the bot secret store. Those names must not be account numbers.

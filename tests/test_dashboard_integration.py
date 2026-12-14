@@ -124,7 +124,7 @@ def test_full_dashboard_flow_with_demo_data():
             assert trade["trading_mode"] == "paper"
 
             journal_after = client.get("/api/journal").json()
-            latest = journal_after[0]
+            latest = next(row for row in journal_after if row["id"] == trade["id"])
             assert latest["notes"].startswith("[PAPER]")
 
             # Tax rate
