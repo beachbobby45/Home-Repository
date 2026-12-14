@@ -924,13 +924,18 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE watchlist ADD COLUMN added_via TEXT DEFAULT 'manual'")
 
 
-def connect(db_path: Path | None = None) -> sqlite3.Connection:
+def connect(db_path: Path | None = None, *, timeout: float = 60.0) -> sqlite3.Connection:
+    """Open SQLite. ``timeout`` is how many seconds to wait on a locked database.
+
+    The default is 60s for dashboard and ingest. The paper worker passes a
+    shorter wait so its 60s loop can skip a tick instead of stalling.
+    """
     path = db_path or DEFAULT_DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, check_same_thread=False, timeout=60.0)
+    conn = sqlite3.connect(path, check_same_thread=False, timeout=timeout)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=60000")
+    conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
     _apply_migrations(conn)
     return conn
 
