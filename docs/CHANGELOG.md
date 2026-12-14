@@ -10,6 +10,15 @@ Releases are also stamped in `src/investment_agent/version.py`. This file starts
 
 Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. The six existing Market Activity weights are unchanged. Breadth and VWAP stay in shadow unless `MARKET_ACTIVITY_FULL_COMPONENTS` is on. The dashboard still binds to 127.0.0.1. `EXECUTION_LIVE` stays 0.
 
+## 0.9.31 — Paper worker quiet DB lock
+
+- The paper worker waits 10 seconds when SQLite is busy (`timeout=` and `PRAGMA busy_timeout`). The shared connection helper still waits 60 seconds for the dashboard and ingest.
+- If the database is still locked, the 60-second loop logs one line — `paper-worker: DB busy (ingest?), skipping this tick` — and does not print a traceback. Scheduled ingest pauses the dashboard but not this worker, so those two jobs were colliding. Any other error still ends the process with a traceback, as before.
+- A skipped tick rolls back. No partial paper write is kept. The next tick runs the same cycle again. The 12:30 ET fill deadline and the 15:55 ET flatten are decided inside that cycle from the clock and the bars, so a skipped tick does not drop them.
+- `EXECUTION_LIVE` stays 0. No strategy, threshold, gate, risk rule, or execution mode change.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. The six existing Market Activity weights are unchanged. Breadth and VWAP stay in shadow unless `MARKET_ACTIVITY_FULL_COMPONENTS` is on. The dashboard still binds to 127.0.0.1.
+
 ## 0.9.30 — Robinhood account mirror
 
 - The Account tab shows a read-only Robinhood mirror beside the paper ledger: account picker (agentic account first, default individual account read-only), portfolio value and value-history chart, settled and unsettled cash, buying power (display only), positions, and order history. The header reads "Robinhood as of" an Eastern Time. A STALE warning appears when that time is older than 10 minutes during market hours, or 2 hours otherwise. Until the first file arrives, the panel says "Awaiting first Robinhood snapshot".
