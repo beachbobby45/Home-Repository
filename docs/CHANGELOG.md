@@ -2,6 +2,15 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.34 — 15-minute quotes
+
+- Quotes on the Mac were refreshed only when the intraday rhythm LaunchAgents ran. Between the hourly `trade_refresh` jobs the Today header said "Quotes are N minutes old" (`QUOTE_MAX_AGE` is still 15 minutes). A new quote-only job, `com.investment-agent.quotes15m`, runs Monday–Friday every 15 minutes from 9:30 through 16:00 ET (6:30–13:00 PT with `--pacific`). It fetches Finnhub quotes for the same small set the hourly refresh already quotes — SPY and the other regime indices, today's stored top picks, open paper and journal positions, and the open queue — and writes them with the existing `insert_quote` path. It does not rescore, and it does not change the intraday plists.
+- Outside regular market hours (before 9:30 ET, at or after 16:00 ET, weekends, and NYSE holidays) the job exits immediately. If the database is locked it waits 5 seconds, logs one line, and exits 0. Each run is capped at 24 symbols and spaces Finnhub calls 1.05 seconds apart, under the free-tier limit of 60 calls per minute.
+- Install on a Pacific Mac with `./scripts/install_quote_refresh_mac.sh --pacific`. Logs: `~/Library/Logs/investment-agent/quotes15m.out.log` and `quotes15m.err.log`. Ops health lists the agent as informational. Health stays OK when it is not installed.
+- The paper worker tick line is flushed on every tick. Under launchd, `paper-worker.out.log` was block-buffered and looked frozen for hours. Restart the worker after updating so it picks up the flush: `launchctl kickstart -k "gui/$(id -u)/com.investment-agent.paper-worker"`.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1. `QUOTE_MAX_AGE` stays 15 minutes.
+
 ## 0.9.33 — After-close project Python
 
 - The 4:30 PM LaunchAgent (`scripts/run_ingest_scheduled_mac.sh afterclose`) called bare `python3` for the 14-day screener and the daily close. Under launchd that is macOS `/usr/bin/python3` (3.8.2 on Bob's Mac), which crashed with `ModuleNotFoundError: No module named 'zoneinfo'`. Ingest already used the project interpreter from `scripts/_resolve_python_env.sh`. The screener and daily close now use that same interpreter. Each step's non-zero exit is written to `~/Library/Logs/investment-agent/ingest.log`. A screener failure does not skip the daily close.

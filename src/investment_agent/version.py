@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-__version__ = "0.9.33"
-__release_name__ = "after-close python"
-__release_tag__ = "v0.9.33-afterclose-python"
+__version__ = "0.9.34"
+__release_name__ = "15-minute quotes"
+__release_tag__ = "v0.9.34-quote-refresh-15m"
 
 
 def version_info() -> dict[str, str]:
