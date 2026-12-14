@@ -6,6 +6,7 @@ change a threshold, arm a plan, or write the database.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
@@ -31,6 +32,7 @@ from investment_agent.market_activity import (
     TRADE_MIN,
     authorize_trade,
     band_for_score,
+    market_reading_label,
     spy_20d_return_pct,
 )
 from investment_agent.risk_engine import is_kill_switch_active
@@ -286,13 +288,24 @@ def _rows(conn: sqlite3.Connection, sql: str, params: tuple[Any, ...] = ()) -> l
         return []
 
 
+def _json_obj(value: Any) -> dict[str, Any]:
+    if not value:
+        return {}
+    try:
+        data = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _market_for_day(conn: sqlite3.Connection, day: str | None) -> dict[str, Any] | None:
     if not day:
         return None
     found = _rows(
         conn,
         """
-        SELECT score, band, allow_trade, bull_gate_ok, summary, captured_at
+        SELECT score, band, allow_trade, bull_gate_ok, summary, captured_at,
+               v0_score, full_score, gate_source, components_json, component_detail_json
         FROM market_activity_evaluations
         WHERE session_date_et = ?
         ORDER BY captured_at DESC
@@ -303,6 +316,9 @@ def _market_for_day(conn: sqlite3.Connection, day: str | None) -> dict[str, Any]
     if not found:
         return None
     row = found[0]
+    keys = set(row.keys())
+    detail = _json_obj(row["component_detail_json"]) if "component_detail_json" in keys else {}
+    components = _json_obj(row["components_json"]) if "components_json" in keys else {}
     return {
         "score": int(row["score"]),
         "band": row["band"],
@@ -310,6 +326,11 @@ def _market_for_day(conn: sqlite3.Connection, day: str | None) -> dict[str, Any]
         "bull_gate_ok": bool(row["bull_gate_ok"]),
         "summary": row["summary"],
         "captured_at": row["captured_at"],
+        "v0_score": None if row["v0_score"] is None else int(row["v0_score"]),
+        "full_score": None if row["full_score"] is None else int(row["full_score"]),
+        "gate_source": row["gate_source"] or "v0",
+        "components": components,
+        "component_detail": detail,
     }
 
 
@@ -469,6 +490,52 @@ def _honest_line(compared: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _measure_line(detail: dict[str, Any], key: str, components: dict[str, Any], label: str) -> str | None:
+    block = detail.get(key) if isinstance(detail.get(key), dict) else {}
+    summary = (block or {}).get("summary")
+    score = components.get(key)
+    if summary:
+        if score is None:
+            return f"{label}: {summary}"
+        return f"{label}: {score}/100. {summary}"
+    if score is None:
+        return None
+    return f"{label}: {score}/100"
+
+
+def _market_panel(market: dict[str, Any] | None, *, now: datetime) -> dict[str, Any]:
+    label = market_reading_label(now)
+    if market is None:
+        return {
+            "v0_score": None,
+            "full_score": None,
+            "gate_score": None,
+            "gate_source": None,
+            "gate_using": None,
+            "reading_label": label,
+            "breadth_summary": None,
+            "vwap_summary": None,
+            "components": {},
+        }
+    source = market.get("gate_source") or "v0"
+    v0 = market.get("v0_score")
+    if v0 is None:
+        v0 = market.get("score")
+    components = market.get("components") or {}
+    detail = market.get("component_detail") or {}
+    return {
+        "v0_score": None if v0 is None else int(v0),
+        "full_score": None if market.get("full_score") is None else int(market["full_score"]),
+        "gate_score": None if market.get("score") is None else int(market["score"]),
+        "gate_source": source,
+        "gate_using": "full score (8 parts)" if source == "full" else "6-part score",
+        "reading_label": label,
+        "breadth_summary": _measure_line(detail, "market_breadth", components, "Breadth"),
+        "vwap_summary": _measure_line(detail, "vwap_trend", components, "VWAP"),
+        "components": components,
+    }
+
+
 def _verdict(
     *,
     now: datetime,
@@ -478,6 +545,7 @@ def _verdict(
     vix: float | None,
     kill: bool,
     eval_day: str | None,
+    reading_label: str | None = None,
 ) -> dict[str, Any]:
     floor = PRODUCE_TRADE_MIN if mode == DAY_GATE_PRODUCE else TRADE_MIN
     score = None if market is None else market.get("score")
@@ -505,6 +573,8 @@ def _verdict(
         ma_sentence = (
             f"Market Activity {int(score)}{dated} {relation} the {mode_name} floor of {floor}."
         )
+        if reading_label:
+            ma_sentence = f"{reading_label}. {ma_sentence}"
         if mode != DAY_GATE_PRODUCE:
             ma_sentence += " Bull gate is on." if bull else " Bull gate is off."
     spy_sentence = (
@@ -531,6 +601,7 @@ def _verdict(
         "vix": None if vix is None else round(float(vix), 2),
         "kill_switch": bool(kill),
         "market_closed": closed,
+        "reading_label": reading_label,
     }
 
 
@@ -590,6 +661,7 @@ def build_today_view(conn: sqlite3.Connection, *, now: datetime | None = None) -
     spy = spy_20d_return_pct(conn)
     vix = latest_vix(conn)
     kill = is_kill_switch_active(conn)
+    panel = _market_panel(market, now=clock)
     trade_day = _verdict(
         now=clock,
         mode=mode,
@@ -598,6 +670,7 @@ def build_today_view(conn: sqlite3.Connection, *, now: datetime | None = None) -
         vix=vix,
         kill=kill,
         eval_day=day,
+        reading_label=panel.get("reading_label"),
     )
     levels = _levels_for_day(conn, day) if day else {}
     confirmations = _confirmation_scores(conn, day) if day else {}
@@ -639,6 +712,7 @@ def build_today_view(conn: sqlite3.Connection, *, now: datetime | None = None) -
         "verdict": trade_day["verdict"],
         "reason": trade_day["reason"],
         "trade_day": trade_day,
+        "market_activity_panel": panel,
         "selected_ticker": None if why.get("all_day_blocked") else why.get("selected_ticker"),
         "all_day_blocked": bool(why.get("all_day_blocked")),
         "picks": picks,

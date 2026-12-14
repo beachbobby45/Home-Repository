@@ -81,7 +81,12 @@ CREATE TABLE IF NOT EXISTS market_activity_evaluations (
   bull_gate_ok INTEGER NOT NULL DEFAULT 0,
   exit_alert INTEGER NOT NULL DEFAULT 0,
   components_json TEXT,
-  summary TEXT NOT NULL
+  summary TEXT NOT NULL,
+  v0_score INTEGER,
+  full_score INTEGER,
+  full_band TEXT,
+  gate_source TEXT,
+  component_detail_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_market_activity_session
@@ -754,7 +759,33 @@ def _ensure_robinhood_mirror_columns(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migrate_market_activity_scores(conn: sqlite3.Connection) -> None:
+    """Add shadow-score columns. Safe to run more than once. Does not rewrite rows."""
+    found = conn.execute(
+        """
+        SELECT name FROM sqlite_master
+        WHERE type = 'table' AND name = 'market_activity_evaluations'
+        """
+    ).fetchone()
+    if not found:
+        return
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(market_activity_evaluations)")}
+    additions = (
+        ("v0_score", "INTEGER"),
+        ("full_score", "INTEGER"),
+        ("full_band", "TEXT"),
+        ("gate_source", "TEXT"),
+        ("component_detail_json", "TEXT"),
+    )
+    for name, col_type in additions:
+        if name not in cols:
+            conn.execute(
+                f"ALTER TABLE market_activity_evaluations ADD COLUMN {name} {col_type}"
+            )
+
+
 def _apply_migrations(conn: sqlite3.Connection) -> None:
+    _migrate_market_activity_scores(conn)
     all_tables = {
         row[0]
         for row in conn.execute(

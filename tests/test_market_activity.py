@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -18,19 +21,39 @@ from investment_agent.account import (
     get_day_gate_mode,
     set_day_gate_mode,
 )
-from investment_agent.db import init_db, insert_macro, insert_ohlcv_rows, insert_regime_snapshot
+from investment_agent.db import (
+    _apply_migrations,
+    init_db,
+    insert_macro,
+    insert_ohlcv_rows,
+    insert_regime_snapshot,
+)
 from investment_agent.market_activity import (
     ABOVE_AVERAGE_MIN,
+    BELOW_AVERAGE_MIN,
+    EXCEPTIONAL_MIN,
     FLIP_EXIT_MIN,
+    MARKET_ACTIVITY_WEIGHTS,
     PRODUCE_TRADE_MIN,
+    TRADE_MIN,
+    V0_ACTIVE_WEIGHTS,
+    VWAP_HISTORY_NOTE,
     authorize_trade,
     band_for_score,
+    breadth_reading,
     evaluate_market_activity,
+    format_shadow_report,
+    full_components_enabled,
     list_recent_evaluations,
+    market_reading_label,
     save_market_activity_evaluation,
     score_market_direction,
+    shadow_compare,
     spy_20d_return_pct,
+    vwap_reading,
 )
+from investment_agent.opportunity_score import composite_opportunity_score
+from investment_agent.watchlist import load_preset_tickers
 from investment_agent.quote_snapshots import upsert_quote_snapshot
 from investment_agent.trading_day import build_trading_day_status
 
@@ -313,3 +336,459 @@ def test_build_trading_day_status_includes_market_activity():
         assert "band" in status["market_activity"]
     finally:
         conn.close()
+
+
+SESSION = "2026-08-03"
+WHEN_OPEN = datetime(2026, 8, 3, 10, 0, tzinfo=ET)
+_SIX = (
+    "score_market_direction",
+    "score_market_volume",
+    "score_volatility_component",
+    "score_index_momentum",
+    "score_sector_participation",
+    "score_news_catalysts",
+)
+
+
+def _names(count: int) -> list[str]:
+    return [f"N{i:02d}" for i in range(count)]
+
+
+def _seed_history(conn: sqlite3.Connection, tickers: list[str], *, close: float = 100.0) -> None:
+    rows = []
+    start = datetime(2026, 8, 3, tzinfo=timezone.utc)
+    for ticker in tickers:
+        for age in range(60, 0, -1):
+            day = (start - timedelta(days=age)).strftime("%Y-%m-%d")
+            rows.append(
+                {
+                    "ticker": ticker,
+                    "date": day,
+                    "open": close,
+                    "high": close,
+                    "low": close,
+                    "close": close,
+                    "volume": 1_000_000,
+                    "source": "test",
+                }
+            )
+    insert_ohlcv_rows(conn, rows)
+
+
+def _snapshot(
+    conn: sqlite3.Connection,
+    ticker: str,
+    *,
+    slot: str,
+    price: float,
+    prev: float = 100.0,
+    captured_at: str = "2026-08-03T14:00:00+00:00",
+) -> None:
+    upsert_quote_snapshot(
+        conn,
+        session_date_et=SESSION,
+        slot=slot,
+        ticker=ticker,
+        captured_at=captured_at,
+        price=price,
+        prev_close=prev,
+    )
+
+
+def _vwap_bars(prices: list[float], session: str = SESSION) -> list[dict]:
+    rows = []
+    for i, price in enumerate(prices):
+        minute = 30 + i * 5
+        hour = 9 + minute // 60
+        minute = minute % 60
+        rows.append(
+            {
+                "ts": f"{session}T{hour:02d}:{minute:02d}:00-04:00",
+                "date": session,
+                "open": price,
+                "high": price,
+                "low": price,
+                "close": price,
+                "volume": 1000,
+            }
+        )
+    return rows
+
+
+def _patch_factors(direction: float, breadth: float | None, vwap: float | None) -> ExitStack:
+    stack = ExitStack()
+    for name in _SIX:
+        stack.enter_context(
+            patch(f"investment_agent.market_activity.{name}", return_value=direction)
+        )
+    breadth_value = None if breadth is None else {"score": breadth, "summary": "breadth"}
+    vwap_value = None if vwap is None else {"score": vwap, "summary": "vwap"}
+    stack.enter_context(
+        patch("investment_agent.market_activity.breadth_reading", return_value=breadth_value)
+    )
+    stack.enter_context(
+        patch("investment_agent.market_activity.vwap_reading", return_value=vwap_value)
+    )
+    return stack
+
+
+def test_thresholds_and_six_weights_are_unchanged():
+    assert TRADE_MIN == 60
+    assert PRODUCE_TRADE_MIN == 50
+    assert FLIP_EXIT_MIN == 45
+    assert BELOW_AVERAGE_MIN == 40
+    assert ABOVE_AVERAGE_MIN == 70
+    assert EXCEPTIONAL_MIN == 80
+    assert MARKET_ACTIVITY_WEIGHTS == {
+        "market_direction": 20.0,
+        "market_volume": 15.0,
+        "market_breadth": 15.0,
+        "volatility": 10.0,
+        "momentum": 15.0,
+        "sector_participation": 10.0,
+        "vwap_trend": 10.0,
+        "news_catalysts": 5.0,
+    }
+    assert set(V0_ACTIVE_WEIGHTS) == {
+        "market_direction",
+        "market_volume",
+        "volatility",
+        "momentum",
+        "sector_participation",
+        "news_catalysts",
+    }
+    for key, weight in V0_ACTIVE_WEIGHTS.items():
+        assert weight == MARKET_ACTIVITY_WEIGHTS[key]
+    env = {k: v for k, v in os.environ.items() if k != "MARKET_ACTIVITY_FULL_COMPONENTS"}
+    with patch.dict(os.environ, env, clear=True):
+        assert full_components_enabled() is False
+    with patch.dict(os.environ, {"MARKET_ACTIVITY_FULL_COMPONENTS": "1"}):
+        assert full_components_enabled() is True
+    with patch.dict(os.environ, {"MARKET_ACTIVITY_FULL_COMPONENTS": "off"}):
+        assert full_components_enabled() is False
+
+
+def test_breadth_universe_is_the_r1000_file():
+    names = load_preset_tickers("r1000")
+    assert 900 <= len(names) <= 1200
+
+
+def test_breadth_neutral_strong_weak_and_coverage():
+    conn = _conn()
+    try:
+        names = _names(10)
+        _seed_history(conn, names)
+        for i, ticker in enumerate(names):
+            _snapshot(conn, ticker, slot="plus_15m", price=101.0 if i < 5 else 99.0)
+        conn.commit()
+        neutral = breadth_reading(conn, when=WHEN_OPEN, universe=names)
+        assert neutral is not None
+        assert neutral["score"] == 50
+        assert neutral["slot"] == "plus_15m"
+        assert "5 up, 5 down" in neutral["summary"]
+
+        for ticker in names:
+            _snapshot(conn, ticker, slot="plus_15m", price=110.0)
+        conn.commit()
+        strong = breadth_reading(conn, when=WHEN_OPEN, universe=names)
+        assert strong is not None
+        assert strong["score"] == 100
+
+        for ticker in names:
+            _snapshot(conn, ticker, slot="plus_15m", price=90.0)
+        conn.commit()
+        weak = breadth_reading(conn, when=WHEN_OPEN, universe=names)
+        assert weak is not None
+        assert weak["score"] == 0
+
+        conn.execute("DELETE FROM quote_snapshots")
+        for ticker in names[:5]:
+            _snapshot(conn, ticker, slot="plus_15m", price=110.0)
+        conn.commit()
+        assert breadth_reading(conn, when=WHEN_OPEN, universe=names) is None
+
+        conn.execute("DELETE FROM quote_snapshots")
+        for ticker in names[:6]:
+            _snapshot(conn, ticker, slot="plus_15m", price=110.0)
+        conn.commit()
+        covered = breadth_reading(conn, when=WHEN_OPEN, universe=names)
+        assert covered is not None
+        assert covered["covered"] / covered["universe"] >= 0.60
+    finally:
+        conn.close()
+
+
+def test_breadth_non_trading_day_is_none():
+    conn = _conn()
+    try:
+        names = _names(10)
+        for ticker in names:
+            _snapshot(conn, ticker, slot="plus_15m", price=110.0)
+        conn.commit()
+        weekend = datetime(2026, 8, 1, 10, 0, tzinfo=ET)
+        assert breadth_reading(conn, when=weekend, universe=names) is None
+        holiday = datetime(2026, 12, 25, 10, 0, tzinfo=ET)
+        for ticker in names:
+            upsert_quote_snapshot(
+                conn,
+                session_date_et="2026-12-25",
+                slot="plus_15m",
+                ticker=ticker,
+                captured_at="2026-12-25T15:00:00+00:00",
+                price=110.0,
+                prev_close=100.0,
+            )
+        conn.commit()
+        assert breadth_reading(conn, when=holiday, universe=names) is None
+    finally:
+        conn.close()
+
+
+def test_breadth_945_read_uses_plus_15m_not_the_open():
+    conn = _conn()
+    try:
+        names = _names(10)
+        for ticker in names:
+            _snapshot(
+                conn,
+                ticker,
+                slot="at_open",
+                price=90.0,
+                captured_at="2026-08-03T13:32:00+00:00",
+            )
+            _snapshot(
+                conn,
+                ticker,
+                slot="plus_15m",
+                price=110.0,
+                captured_at="2026-08-03T13:46:00+00:00",
+            )
+        conn.commit()
+        at_945 = breadth_reading(
+            conn, when=datetime(2026, 8, 3, 9, 50, tzinfo=ET), universe=names
+        )
+        at_open = breadth_reading(
+            conn, when=datetime(2026, 8, 3, 9, 35, tzinfo=ET), universe=names
+        )
+        assert at_945 is not None and at_945["slot"] == "plus_15m"
+        assert at_945["score"] == 100
+        assert at_open is not None and at_open["slot"] == "at_open"
+        assert at_open["score"] == 0
+    finally:
+        conn.close()
+
+
+def test_breadth_empty_r1000_book_is_none():
+    conn = _conn()
+    try:
+        assert breadth_reading(conn, when=WHEN_OPEN) is None
+    finally:
+        conn.close()
+
+
+def test_vwap_neutral_strong_weak_missing_and_closed():
+    flat = _vwap_bars([100.0] * 6)
+    rising = _vwap_bars([100.0, 100.0, 100.0, 102.0, 102.0, 102.0])
+    falling = _vwap_bars([100.0, 100.0, 100.0, 98.0, 98.0, 98.0])
+    neutral = vwap_reading(when=WHEN_OPEN, bars_by_symbol={"SPY": flat, "QQQ": flat})
+    strong = vwap_reading(when=WHEN_OPEN, bars_by_symbol={"SPY": rising, "QQQ": rising})
+    weak = vwap_reading(when=WHEN_OPEN, bars_by_symbol={"SPY": falling, "QQQ": falling})
+    assert neutral is not None and neutral["score"] == 50
+    assert strong is not None and strong["score"] >= 80
+    assert weak is not None and weak["score"] <= 20
+    assert "SPY" in neutral["summary"] and "QQQ" in neutral["summary"]
+    assert vwap_reading(when=WHEN_OPEN, bars_by_symbol={"SPY": flat, "QQQ": []}) is None
+    assert vwap_reading(when=datetime(2026, 8, 3, 8, 0, tzinfo=ET), bars_by_symbol={"SPY": flat, "QQQ": flat}) is None
+    assert vwap_reading(when=datetime(2026, 8, 1, 10, 0, tzinfo=ET), bars_by_symbol={"SPY": flat, "QQQ": flat}) is None
+    assert vwap_reading(when=datetime(2026, 12, 25, 11, 0, tzinfo=ET), bars_by_symbol={"SPY": flat, "QQQ": flat}) is None
+
+
+def test_flag_off_keeps_the_six_part_gate_and_flag_on_uses_the_full_score():
+    conn = _conn()
+    try:
+        set_day_gate_mode(conn, "produce")
+        six = {name: 62.0 for name in V0_ACTIVE_WEIGHTS}
+        expected_v0, v0_weights = composite_opportunity_score(six, weights=V0_ACTIVE_WEIGHTS)
+        full_factors = dict(six)
+        full_factors["market_breadth"] = 0.0
+        full_factors["vwap_trend"] = 0.0
+        expected_full, full_weights = composite_opportunity_score(
+            full_factors, weights=MARKET_ACTIVITY_WEIGHTS
+        )
+        assert expected_v0 == 62
+        assert expected_full == 46
+        assert expected_v0 >= PRODUCE_TRADE_MIN
+        assert expected_full < PRODUCE_TRADE_MIN
+        with _patch_factors(62.0, 0.0, 0.0):
+            with patch.dict(os.environ, {"MARKET_ACTIVITY_FULL_COMPONENTS": "0"}):
+                off = evaluate_market_activity(conn, when=WHEN_OPEN, persist=True)
+            with patch.dict(os.environ, {"MARKET_ACTIVITY_FULL_COMPONENTS": "1"}):
+                on = evaluate_market_activity(conn, when=WHEN_OPEN, persist=True)
+        conn.commit()
+        assert off["score"] == expected_v0
+        assert off["v0_score"] == expected_v0
+        assert off["full_score"] == expected_full
+        assert off["gate_source"] == "v0"
+        assert off["full_components_enabled"] is False
+        assert off["allow_trade"] is True
+        assert set(off["weights_used"]) == set(v0_weights)
+        assert "market_breadth" not in off["weights_used"]
+        assert on["score"] == expected_full
+        assert on["v0_score"] == expected_v0
+        assert on["full_score"] == expected_full
+        assert on["gate_source"] == "full"
+        assert on["allow_trade"] is False
+        assert "market_breadth" in on["weights_used"]
+        assert "vwap_trend" in on["weights_used"]
+        assert set(full_weights) == set(on["weights_used"])
+        stored = conn.execute(
+            """
+            SELECT score, v0_score, full_score, gate_source
+            FROM market_activity_evaluations
+            ORDER BY id
+            """
+        ).fetchall()
+        assert stored[0]["score"] == expected_v0
+        assert stored[0]["v0_score"] == expected_v0
+        assert stored[0]["full_score"] == expected_full
+        assert stored[0]["gate_source"] == "v0"
+        assert stored[1]["score"] == expected_full
+        assert stored[1]["gate_source"] == "full"
+    finally:
+        conn.close()
+
+
+def test_reading_label_on_a_closed_day():
+    assert market_reading_label(datetime(2026, 12, 11, 10, 30, tzinfo=ET)) is None
+    assert market_reading_label(datetime(2026, 12, 12, 11, 0, tzinfo=ET)) == "Last close read (2026-12-11)"
+    assert market_reading_label(datetime(2026, 12, 13, 11, 0, tzinfo=ET)) == "Last close read (2026-12-11)"
+    assert market_reading_label(datetime(2026, 12, 25, 11, 0, tzinfo=ET)) == "Last close read (2026-12-24)"
+    assert market_reading_label(datetime(2026, 12, 11, 16, 5, tzinfo=ET)) == "Last close read (2026-12-11)"
+    assert market_reading_label(WHEN_OPEN) is None
+
+
+def test_migration_is_additive_and_idempotent():
+    tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    path = Path(tmp.name)
+    tmp.close()
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE market_activity_evaluations (
+          id INTEGER PRIMARY KEY,
+          session_date_et TEXT NOT NULL,
+          captured_at TEXT NOT NULL,
+          slot TEXT,
+          score INTEGER NOT NULL,
+          band TEXT NOT NULL,
+          allow_trade INTEGER NOT NULL DEFAULT 0,
+          bull_gate_ok INTEGER NOT NULL DEFAULT 0,
+          exit_alert INTEGER NOT NULL DEFAULT 0,
+          components_json TEXT,
+          summary TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO market_activity_evaluations
+          (session_date_et, captured_at, slot, score, band, allow_trade,
+           bull_gate_ok, exit_alert, components_json, summary)
+        VALUES ('2026-08-03', '2026-08-03T14:00:00+00:00', 'plus_15m', 61,
+                'average', 1, 1, 0, '{}', 'kept')
+        """
+    )
+    conn.commit()
+    _apply_migrations(conn)
+    _apply_migrations(conn)
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(market_activity_evaluations)")}
+    for name in ("v0_score", "full_score", "full_band", "gate_source", "component_detail_json"):
+        assert name in cols
+    kept = conn.execute(
+        "SELECT score, summary, v0_score, full_score FROM market_activity_evaluations"
+    ).fetchone()
+    assert kept["score"] == 61
+    assert kept["summary"] == "kept"
+    assert kept["v0_score"] is None
+    assert kept["full_score"] is None
+    conn.close()
+
+    fresh = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    fresh_path = Path(fresh.name)
+    fresh.close()
+    init_db(fresh_path)
+    again = sqlite3.connect(fresh_path)
+    again.execute(
+        """
+        INSERT INTO market_activity_evaluations
+          (session_date_et, captured_at, score, band, allow_trade, summary)
+        VALUES ('2026-08-04', '2026-08-04T14:00:00+00:00', 58, 'below_average', 0, 'fresh')
+        """
+    )
+    again.commit()
+    again.close()
+    init_db(fresh_path)
+    check = sqlite3.connect(fresh_path)
+    check.row_factory = sqlite3.Row
+    row = check.execute(
+        "SELECT score, summary, full_score FROM market_activity_evaluations"
+    ).fetchone()
+    assert row["score"] == 58
+    assert row["summary"] == "fresh"
+    assert row["full_score"] is None
+    check.close()
+
+
+def test_shadow_compare_reports_a_verdict_change_and_missing_history():
+    conn = _conn()
+    try:
+        conn.execute(
+            """
+            INSERT INTO market_activity_evaluations
+              (session_date_et, captured_at, slot, score, band, allow_trade,
+               bull_gate_ok, exit_alert, components_json, summary,
+               v0_score, full_score, gate_source)
+            VALUES
+              ('2026-08-03', '2026-08-03T14:00:00+00:00', 'plus_15m', 62, 'average',
+               1, 1, 0, '{}', 'a', 62, 46, 'v0'),
+              ('2026-08-04', '2026-08-04T14:00:00+00:00', 'plus_15m', 70, 'above_average',
+               1, 1, 0, '{}', 'b', 70, 72, 'v0'),
+              ('2026-08-05', '2026-08-05T14:00:00+00:00', 'plus_15m', 55, 'below_average',
+               1, 1, 0, '{}', 'c', NULL, NULL, NULL)
+            """
+        )
+        conn.commit()
+        report = shadow_compare(conn, day_gate_mode="produce")
+        text = format_shadow_report(report)
+        assert report["verdicts_that_differ"] == 1
+        assert "60 days" in VWAP_HISTORY_NOTE
+        assert "60 days" in text
+        assert "2026-08-03" in text and "yes" in text
+        assert "2026-08-04" in text
+        by_day = {row["session_date_et"]: row for row in report["sessions"]}
+        assert by_day["2026-08-03"]["gate_score"] == 62
+        assert by_day["2026-08-03"]["full_score"] == 46
+        assert by_day["2026-08-03"]["verdict_differs"] is True
+        assert by_day["2026-08-04"]["verdict_differs"] is False
+        assert by_day["2026-08-05"]["full_score"] is None
+        assert by_day["2026-08-05"]["verdict_differs"] is None
+    finally:
+        conn.close()
+
+    missing = Path(tempfile.mkdtemp()) / "missing.db"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "market_activity_shadow_compare.py"),
+            "--db",
+            str(missing),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert "not on disk" in proc.stdout
+    assert "60 days" in proc.stdout
+    assert not missing.exists()

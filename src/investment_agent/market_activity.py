@@ -1,8 +1,10 @@
 """Market Activity Engine — day-level TRADE / NO TRADE score (Phase 1B Inc 12).
 
 Computes a 0–100 composite from index direction, volume, volatility, momentum,
-sector participation, and macro news. Breadth and VWAP are n/a on free tier v0;
-weights renormalize across available components.
+sector participation, and macro news. Breadth and VWAP are computed as well
+and stored beside the gate score. They join the gate only when
+MARKET_ACTIVITY_FULL_COMPONENTS is on (default off). Weights renormalize
+across the components that have a value.
 
 See docs/PHASE1B_MARKET_ACTIVITY.md.
 """
@@ -10,14 +12,16 @@ See docs/PHASE1B_MARKET_ACTIVITY.md.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from statistics import mean
 from zoneinfo import ZoneInfo
 
 from investment_agent.account import latest_vix
+from investment_agent.execution.market_calendar import is_trading_day
 from investment_agent.opportunity_score import composite_opportunity_score
 from investment_agent.regime import REGIME_SYMBOLS, intraday_change_pct
 from investment_agent.quote_snapshots import (
@@ -49,6 +53,28 @@ MARKET_ACTIVITY_WEIGHTS: dict[str, float] = {
 V0_ACTIVE_WEIGHTS = {
     k: v for k, v in MARKET_ACTIVITY_WEIGHTS.items() if k not in ("market_breadth", "vwap_trend")
 }
+
+# Breadth and VWAP stay out of the gate until this flag is explicitly on.
+# Thresholds and the six live weights do not change with the flag.
+FULL_COMPONENTS_ENV = "MARKET_ACTIVITY_FULL_COMPONENTS"
+BREADTH_MIN_COVERAGE = 0.60
+BREADTH_MA_SHORT = 20
+BREADTH_MA_LONG = 50
+BREADTH_RANGE_WINDOW = 20
+BREADTH_BAR_LOOKBACK_DAYS = 120
+VWAP_SYMBOLS = ("SPY", "QQQ")
+VWAP_LEVEL_SCALE_PCT = 0.40
+VWAP_SLOPE_SCALE_PCT = 0.20
+VWAP_MIN_BARS = 2
+MARKET_OPEN_ET = time(9, 30)
+MARKET_CLOSE_ET = time(16, 0)
+VWAP_HISTORY_NOTE = (
+    "VWAP needs 5-minute bars. yfinance keeps about 60 days of those bars, "
+    "so a session older than that window has no VWAP unless the full score "
+    "was already stored on the evaluation row."
+)
+
+_INTRADAY_CACHE: dict[str, list[dict]] = {}
 
 # Day gate bands (calibrated Aug 2026 — 75 blocked all YTD sessions on replay).
 TRADE_MIN = 60
@@ -368,6 +394,481 @@ def _index_changes(index_quotes: dict[str, dict]) -> dict[str, float]:
     return changes
 
 
+def full_components_enabled() -> bool:
+    """True only when MARKET_ACTIVITY_FULL_COMPONENTS is explicitly on.
+
+    Unset, empty, 0, false, no, and off leave the gate on the original six
+    components. The two new components are still computed and stored.
+    """
+    raw = os.environ.get(FULL_COMPONENTS_ENV, "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _as_et(when: datetime) -> datetime:
+    if when.tzinfo is None:
+        return when.replace(tzinfo=ET)
+    return when.astimezone(ET)
+
+
+def _parse_et(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    text = str(value).strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return _as_et(parsed)
+
+
+def _previous_trading_day(day: date) -> date:
+    cursor = day - timedelta(days=1)
+    while not is_trading_day(cursor):
+        cursor -= timedelta(days=1)
+    return cursor
+
+
+def market_reading_label(when: datetime) -> str | None:
+    """Label a Market Activity number that is not a live regular-session read.
+
+    During 9:30–16:00 ET on a trading day the label is None. Otherwise the
+    number is the last completed close, including weekends, NYSE holidays,
+    pre-open, and after the close.
+    """
+    local = _as_et(when)
+    if is_trading_day(local.date()) and MARKET_OPEN_ET <= local.time() < MARKET_CLOSE_ET:
+        return None
+    if is_trading_day(local.date()) and local.time() >= MARKET_CLOSE_ET:
+        session = local.date()
+    else:
+        session = _previous_trading_day(local.date())
+    return f"Last close read ({session.isoformat()})"
+
+
+def _breadth_universe() -> list[str]:
+    from investment_agent.watchlist import load_preset_tickers
+
+    return load_preset_tickers("r1000")
+
+
+def _quote_on_session(row: dict, *, session_date: str, when: datetime) -> bool:
+    price = row.get("price")
+    prev = row.get("prev_close")
+    try:
+        price_f = float(price)
+        prev_f = float(prev)
+    except (TypeError, ValueError):
+        return False
+    if price_f <= 0 or prev_f <= 0:
+        return False
+    captured = _parse_et(row.get("captured_at"))
+    if captured is None:
+        return False
+    if captured.date().isoformat() != session_date:
+        return False
+    return captured <= _as_et(when)
+
+
+def _load_snapshot_rows(conn: sqlite3.Connection, session_date: str) -> list[dict]:
+    rows = conn.execute(
+        """
+        SELECT ticker, slot, price, open, high, low, prev_close, captured_at
+        FROM quote_snapshots
+        WHERE session_date_et = ?
+        """,
+        (session_date,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _load_latest_quotes(conn: sqlite3.Connection) -> dict[str, dict]:
+    rows = conn.execute(
+        """
+        SELECT q.ticker, q.price, q.open, q.high, q.low, q.prev_close, q.captured_at
+        FROM quotes q
+        INNER JOIN (
+          SELECT ticker, MAX(captured_at) AS max_at
+          FROM quotes
+          GROUP BY ticker
+        ) latest ON q.ticker = latest.ticker AND q.captured_at = latest.max_at
+        """
+    ).fetchall()
+    out: dict[str, dict] = {}
+    for row in rows:
+        ticker = str(row["ticker"]).upper()
+        if ticker not in out:
+            out[ticker] = dict(row)
+    return out
+
+
+def _load_daily_bars(
+    conn: sqlite3.Connection,
+    *,
+    session_date: str,
+) -> dict[str, list[dict]]:
+    start = (date.fromisoformat(session_date) - timedelta(days=BREADTH_BAR_LOOKBACK_DAYS)).isoformat()
+    rows = conn.execute(
+        """
+        SELECT ticker, date, close, high, low
+        FROM ohlcv_daily
+        WHERE date < ? AND date >= ?
+        ORDER BY ticker, date
+        """,
+        (session_date, start),
+    ).fetchall()
+    by_ticker: dict[str, dict[str, dict]] = {}
+    for row in rows:
+        ticker = str(row["ticker"]).upper()
+        by_ticker.setdefault(ticker, {})[str(row["date"])] = {
+            "close": float(row["close"]),
+            "high": float(row["high"]),
+            "low": float(row["low"]),
+        }
+    ordered: dict[str, list[dict]] = {}
+    for ticker, days in by_ticker.items():
+        ordered[ticker] = [days[key] for key in sorted(days)]
+    return ordered
+
+
+def _resolve_breadth_quotes(
+    conn: sqlite3.Connection,
+    universe: list[str],
+    *,
+    session_date: str,
+    when: datetime,
+) -> tuple[dict[str, dict], str | None]:
+    """Price each universe name from the same slot order as index direction."""
+    preferred = _preferred_snapshot_slot(when)
+    order = _snapshot_slot_order(preferred)
+    by_slot: dict[str, dict[str, dict]] = {}
+    for row in _load_snapshot_rows(conn, session_date):
+        ticker = str(row["ticker"]).upper()
+        slot = row.get("slot")
+        if not slot:
+            continue
+        by_slot.setdefault(ticker, {})[str(slot)] = row
+
+    latest = _load_latest_quotes(conn)
+    chosen: dict[str, dict] = {}
+    slot_counts: dict[str, int] = {}
+    for ticker in universe:
+        slots = by_slot.get(ticker) or {}
+        picked = None
+        picked_slot = None
+        for slot in order:
+            row = slots.get(slot)
+            if row and _quote_on_session(row, session_date=session_date, when=when):
+                picked = row
+                picked_slot = slot
+                break
+        if picked is None:
+            row = latest.get(ticker)
+            if row and _quote_on_session(row, session_date=session_date, when=when):
+                picked = row
+        if picked is None:
+            continue
+        chosen[ticker] = picked
+        if picked_slot:
+            slot_counts[picked_slot] = slot_counts.get(picked_slot, 0) + 1
+    slot_used = None
+    if slot_counts:
+        if preferred and slot_counts.get(preferred):
+            slot_used = preferred
+        else:
+            slot_used = max(slot_counts, key=lambda name: slot_counts[name])
+    return chosen, slot_used
+
+
+def _coverage_score(hits: int, covered: int) -> float | None:
+    if covered <= 0:
+        return None
+    return _clamp(100.0 * hits / covered)
+
+
+def breadth_reading(
+    conn: sqlite3.Connection,
+    *,
+    when: datetime,
+    session_date: str | None = None,
+    universe: list[str] | None = None,
+) -> dict | None:
+    """0–100 breadth of the R1000 universe. None when the session is too thin.
+
+    Sub-measures, each centered on 50:
+    advance/decline versus prev_close, percent above the 20-day and 50-day
+    averages, and new 20-day highs versus lows. A sub-measure is left out
+    when fewer than 60% of the universe can support it. The whole component
+    is left out on a non-trading day or when fewer than 60% of names have a
+    fresh session quote, so a partial book cannot look like the market.
+    """
+    local = _as_et(when)
+    session = session_date or local.date().isoformat()
+    if not is_trading_day(date.fromisoformat(session)):
+        return None
+    names = [ticker.upper() for ticker in (universe if universe is not None else _breadth_universe())]
+    universe_n = len(names)
+    if universe_n <= 0:
+        return None
+
+    quotes, slot_used = _resolve_breadth_quotes(
+        conn, names, session_date=session, when=local
+    )
+    covered_quotes = len(quotes)
+    if covered_quotes / universe_n < BREADTH_MIN_COVERAGE:
+        return None
+
+    advancers = 0
+    decliners = 0
+    unchanged = 0
+    for row in quotes.values():
+        price = float(row["price"])
+        prev = float(row["prev_close"])
+        if price > prev:
+            advancers += 1
+        elif price < prev:
+            decliners += 1
+        else:
+            unchanged += 1
+    ad_score = _clamp(50.0 + 50.0 * (advancers - decliners) / covered_quotes)
+
+    bars = _load_daily_bars(conn, session_date=session)
+    above_short = 0
+    short_n = 0
+    above_long = 0
+    long_n = 0
+    new_highs = 0
+    new_lows = 0
+    range_n = 0
+    for ticker, row in quotes.items():
+        history = bars.get(ticker) or []
+        price = float(row["price"])
+        if len(history) >= BREADTH_MA_SHORT:
+            short_n += 1
+            ma = mean(bar["close"] for bar in history[-BREADTH_MA_SHORT:])
+            if price > ma:
+                above_short += 1
+        if len(history) >= BREADTH_MA_LONG:
+            long_n += 1
+            ma = mean(bar["close"] for bar in history[-BREADTH_MA_LONG:])
+            if price > ma:
+                above_long += 1
+        if len(history) >= BREADTH_RANGE_WINDOW:
+            window = history[-BREADTH_RANGE_WINDOW:]
+            range_n += 1
+            prior_high = max(bar["high"] for bar in window)
+            prior_low = min(bar["low"] for bar in window)
+            is_high = price >= prior_high
+            is_low = price <= prior_low
+            if is_high and not is_low:
+                new_highs += 1
+            elif is_low and not is_high:
+                new_lows += 1
+
+    parts: list[float] = [ad_score]
+    ma_short_score = None
+    ma_long_score = None
+    range_score = None
+    if short_n / universe_n >= BREADTH_MIN_COVERAGE:
+        ma_short_score = _coverage_score(above_short, short_n)
+        if ma_short_score is not None:
+            parts.append(ma_short_score)
+    if long_n / universe_n >= BREADTH_MIN_COVERAGE:
+        ma_long_score = _coverage_score(above_long, long_n)
+        if ma_long_score is not None:
+            parts.append(ma_long_score)
+    if range_n / universe_n >= BREADTH_MIN_COVERAGE:
+        range_score = _clamp(50.0 + 50.0 * (new_highs - new_lows) / range_n)
+        parts.append(range_score)
+
+    score = _clamp(mean(parts))
+    summary_bits = [
+        (
+            f"Coverage {covered_quotes} of {universe_n} names"
+            + (f", slot {slot_used}" if slot_used else ", latest session quotes")
+            + f". Advance/decline {advancers} up, {decliners} down, {unchanged} unchanged"
+            f" (score {ad_score:.0f})."
+        )
+    ]
+    if ma_short_score is None:
+        summary_bits.append("20-day average not included (coverage under 60%).")
+    else:
+        summary_bits.append(
+            f"Above the 20-day average: {above_short} of {short_n} (score {ma_short_score:.0f})."
+        )
+    if ma_long_score is None:
+        summary_bits.append("50-day average not included (coverage under 60%).")
+    else:
+        summary_bits.append(
+            f"Above the 50-day average: {above_long} of {long_n} (score {ma_long_score:.0f})."
+        )
+    if range_score is None:
+        summary_bits.append("20-day highs and lows not included (coverage under 60%).")
+    else:
+        summary_bits.append(
+            f"New 20-day highs {new_highs}, lows {new_lows} (score {range_score:.0f})."
+        )
+    return {
+        "score": score,
+        "coverage": round(covered_quotes / universe_n, 4),
+        "universe": universe_n,
+        "covered": covered_quotes,
+        "slot": slot_used,
+        "advance_decline": {
+            "advancers": advancers,
+            "decliners": decliners,
+            "unchanged": unchanged,
+            "score": round(ad_score, 1),
+        },
+        "above_ma20": None
+        if ma_short_score is None
+        else {
+            "above": above_short,
+            "covered": short_n,
+            "score": round(ma_short_score, 1),
+        },
+        "above_ma50": None
+        if ma_long_score is None
+        else {
+            "above": above_long,
+            "covered": long_n,
+            "score": round(ma_long_score, 1),
+        },
+        "highs_lows_20d": None
+        if range_score is None
+        else {
+            "highs": new_highs,
+            "lows": new_lows,
+            "covered": range_n,
+            "score": round(range_score, 1),
+        },
+        "summary": " ".join(summary_bits),
+    }
+
+
+def _load_5m_bars(symbol: str) -> list[dict]:
+    """5-minute bars from the same yfinance helper the paper fills use.
+
+    Pytest runs of evaluate_market_activity do not open the network: with no
+    injected bars the component is missing and stays out of the score. Set
+    MARKET_ACTIVITY_VWAP_FETCH=1 to fetch during a test.
+    """
+    if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get(
+        "MARKET_ACTIVITY_VWAP_FETCH", ""
+    ).strip().lower() not in {"1", "true", "yes", "on"}:
+        return []
+    sym = symbol.upper()
+    cached = _INTRADAY_CACHE.get(sym)
+    if cached is not None:
+        return cached
+    try:
+        from investment_agent.providers.yfinance_bars import get_intraday_bars
+
+        rows = get_intraday_bars(sym, lookback_days=60, interval="5m")
+    except Exception:
+        rows = []
+    _INTRADAY_CACHE[sym] = list(rows)
+    return _INTRADAY_CACHE[sym]
+
+
+def _session_bars(bars: list[dict], *, session_date: str, when: datetime) -> list[dict]:
+    as_of = _as_et(when)
+    kept: list[tuple[datetime, dict]] = []
+    for bar in bars:
+        stamp = _parse_et(str(bar.get("ts") or ""))
+        if stamp is None:
+            continue
+        if stamp.date().isoformat() != session_date:
+            continue
+        if stamp.time() < MARKET_OPEN_ET or stamp.time() >= MARKET_CLOSE_ET:
+            continue
+        if stamp > as_of:
+            continue
+        kept.append((stamp, bar))
+    kept.sort(key=lambda item: item[0])
+    return [bar for _, bar in kept]
+
+
+def _vwap_symbol_score(bars: list[dict]) -> dict | None:
+    from investment_agent.execution.tradable_now import session_vwap
+
+    if len(bars) < VWAP_MIN_BARS:
+        return None
+    vwap = session_vwap(bars)
+    if vwap is None or vwap <= 0:
+        return None
+    try:
+        price = float(bars[-1]["close"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if price <= 0:
+        return None
+    level_pct = (price - vwap) / vwap * 100.0
+    level_score = _score_from_relative(level_pct, scale=VWAP_LEVEL_SCALE_PCT)
+    mid = len(bars) // 2
+    early = session_vwap(bars[:mid])
+    late = session_vwap(bars[mid:])
+    if early is None or late is None or early <= 0:
+        return None
+    slope_pct = (late - early) / early * 100.0
+    slope_score = _score_from_relative(slope_pct, scale=VWAP_SLOPE_SCALE_PCT)
+    score = _clamp((level_score + slope_score) / 2.0)
+    return {
+        "price": round(price, 4),
+        "vwap": round(vwap, 4),
+        "level_pct": round(level_pct, 4),
+        "slope_pct": round(slope_pct, 4),
+        "level_score": round(level_score, 1),
+        "slope_score": round(slope_score, 1),
+        "score": round(score, 1),
+        "bars": len(bars),
+    }
+
+
+def vwap_reading(
+    *,
+    when: datetime,
+    session_date: str | None = None,
+    bars_by_symbol: dict[str, list[dict]] | None = None,
+) -> dict | None:
+    """SPY and QQQ session VWAP versus price, plus the VWAP slope.
+
+    50 is neutral (price on VWAP and a flat VWAP). None before the open, on
+    a non-trading day, or when either symbol is missing bars. Nothing is
+    filled in.
+    """
+    local = _as_et(when)
+    session = session_date or local.date().isoformat()
+    if not is_trading_day(local.date()):
+        return None
+    if local.time() < MARKET_OPEN_ET:
+        return None
+    symbols: dict[str, dict] = {}
+    for symbol in VWAP_SYMBOLS:
+        if bars_by_symbol is not None:
+            raw = list(bars_by_symbol.get(symbol) or [])
+        else:
+            raw = _load_5m_bars(symbol)
+        bars = _session_bars(raw, session_date=session, when=local)
+        scored = _vwap_symbol_score(bars)
+        if scored is None:
+            return None
+        symbols[symbol] = scored
+    score = _clamp(mean(item["score"] for item in symbols.values()))
+    bits = []
+    for symbol in VWAP_SYMBOLS:
+        item = symbols[symbol]
+        bits.append(
+            f"{symbol} {item['price']:.2f} vs VWAP {item['vwap']:.2f} "
+            f"({item['level_pct']:+.2f}%), VWAP slope {item['slope_pct']:+.2f}% "
+            f"(score {item['score']:.0f})."
+        )
+    return {
+        "score": score,
+        "symbols": symbols,
+        "summary": " ".join(bits),
+    }
+
+
 def evaluate_market_activity(
     conn: sqlite3.Connection,
     *,
@@ -385,15 +886,34 @@ def evaluate_market_activity(
     )
     index_changes = _index_changes(index_quotes)
 
+    breadth = breadth_reading(conn, when=dt, session_date=session_date)
+    vwap = vwap_reading(when=dt, session_date=session_date)
     factor_scores: dict[str, float | None] = {
         "market_direction": score_market_direction(index_changes),
         "market_volume": score_market_volume(conn),
+        "market_breadth": None if breadth is None else float(breadth["score"]),
         "volatility": score_volatility_component(latest_vix(conn)),
         "momentum": score_index_momentum(conn),
         "sector_participation": score_sector_participation(conn),
+        "vwap_trend": None if vwap is None else float(vwap["score"]),
         "news_catalysts": score_news_catalysts(conn),
     }
-    score, used_weights = composite_opportunity_score(factor_scores, weights=V0_ACTIVE_WEIGHTS)
+    # Gate stays on the original six unless the flag is on. The full score
+    # always renormalizes over whichever of the eight have a value.
+    v0_score, v0_weights = composite_opportunity_score(
+        factor_scores, weights=V0_ACTIVE_WEIGHTS
+    )
+    full_score, full_weights = composite_opportunity_score(
+        factor_scores, weights=MARKET_ACTIVITY_WEIGHTS
+    )
+    use_full = full_components_enabled()
+    if use_full:
+        score, used_weights = full_score, full_weights
+        gate_source = "full"
+    else:
+        score, used_weights = v0_score, v0_weights
+        gate_source = "v0"
+    full_band = band_for_score(full_score)
     band = band_for_score(score)
     spy_20d = spy_20d_return_pct(conn)
     bull_gate_ok = spy_20d is not None and spy_20d > 0
@@ -427,6 +947,11 @@ def evaluate_market_activity(
         day_gate_mode=day_gate_mode,
         allow_trade=allow_trade,
     )
+    component_detail = {
+        "market_breadth": breadth,
+        "vwap_trend": vwap,
+    }
+    reading_label = market_reading_label(dt)
 
     if persist:
         save_market_activity_evaluation(
@@ -441,6 +966,11 @@ def evaluate_market_activity(
             exit_alert=exit_alert,
             components=factor_scores,
             summary=summary,
+            v0_score=v0_score,
+            full_score=full_score,
+            full_band=full_band.key,
+            gate_source=gate_source,
+            component_detail=component_detail,
         )
         if exit_alert and not flip_reason:
             flip_reason = "Market Activity flip — exit at market if holding"
@@ -464,7 +994,18 @@ def evaluate_market_activity(
         "spy_20d_return_pct": round(spy_20d, 3) if spy_20d is not None else None,
         "index_changes": {k: round(v, 3) for k, v in index_changes.items()},
         "components": components_out,
+        "component_detail": component_detail,
         "weights_used": used_weights,
+        "v0_score": v0_score,
+        "v0_weights_used": v0_weights,
+        "full_score": full_score,
+        "full_band": full_band.key,
+        "full_band_label": full_band.label,
+        "full_weights_used": full_weights,
+        "gate_source": gate_source,
+        "full_components_enabled": use_full,
+        "reading_label": reading_label,
+        "market_session_open": reading_label is None,
         "exit_alert": exit_alert,
         "flip_reason": flip_reason,
         "summary": summary,
@@ -539,13 +1080,19 @@ def save_market_activity_evaluation(
     exit_alert: bool,
     components: dict[str, float | None],
     summary: str,
+    v0_score: int | None = None,
+    full_score: int | None = None,
+    full_band: str | None = None,
+    gate_source: str | None = None,
+    component_detail: dict | None = None,
 ) -> None:
     conn.execute(
         """
         INSERT INTO market_activity_evaluations
           (session_date_et, captured_at, slot, score, band, allow_trade,
-           bull_gate_ok, exit_alert, components_json, summary)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           bull_gate_ok, exit_alert, components_json, summary,
+           v0_score, full_score, full_band, gate_source, component_detail_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             session_date_et,
@@ -558,6 +1105,11 @@ def save_market_activity_evaluation(
             1 if exit_alert else 0,
             json.dumps({k: v for k, v in components.items() if v is not None}),
             summary,
+            v0_score,
+            full_score,
+            full_band,
+            gate_source,
+            json.dumps(component_detail) if component_detail is not None else None,
         ),
     )
 
@@ -612,8 +1164,174 @@ def market_activity_to_dict(result: dict) -> dict:
         "spy_20d_return_pct": result.get("spy_20d_return_pct"),
         "index_changes": result.get("index_changes") or {},
         "components": result.get("components") or {},
+        "component_detail": result.get("component_detail") or {},
+        "weights_used": result.get("weights_used") or {},
+        "v0_score": result.get("v0_score"),
+        "full_score": result.get("full_score"),
+        "full_band": result.get("full_band"),
+        "full_band_label": result.get("full_band_label"),
+        "gate_source": result.get("gate_source", "v0"),
+        "full_components_enabled": bool(result.get("full_components_enabled", False)),
+        "reading_label": result.get("reading_label"),
+        "market_session_open": result.get("market_session_open"),
         "exit_alert": result.get("exit_alert", False),
         "flip_reason": result.get("flip_reason"),
         "summary": result.get("summary"),
         "authoritative": result.get("authoritative", False),
     }
+
+
+def _ma_columns(conn: sqlite3.Connection) -> set[str]:
+    return {row[1] for row in conn.execute("PRAGMA table_info(market_activity_evaluations)")}
+
+
+def shadow_compare(
+    conn: sqlite3.Connection,
+    *,
+    day_gate_mode: str | None = None,
+) -> dict:
+    """Compare stored 6-part and 8-part scores. Does not recompute or write."""
+    from investment_agent.account import DAY_GATE_PRODUCE, get_day_gate_mode
+
+    if day_gate_mode is not None:
+        mode = day_gate_mode
+    else:
+        try:
+            mode = get_day_gate_mode(conn)
+        except sqlite3.OperationalError:
+            mode = DAY_GATE_PRODUCE
+    cols = _ma_columns(conn)
+    report = {
+        "day_gate_mode": mode,
+        "stored_rows": 0,
+        "rows_with_full_score": 0,
+        "sessions": [],
+        "verdicts_that_differ": 0,
+        "history_note": VWAP_HISTORY_NOTE,
+        "full_score_column": "full_score" in cols,
+        "flag_enabled": full_components_enabled(),
+    }
+    if "score" not in cols:
+        report["history_note"] = (
+            "No market_activity_evaluations table is stored. " + VWAP_HISTORY_NOTE
+        )
+        return report
+
+    v0_sql = "e.v0_score" if "v0_score" in cols else "NULL"
+    full_sql = "e.full_score" if "full_score" in cols else "NULL"
+    rows = conn.execute(
+        f"""
+        SELECT e.session_date_et, e.score, {v0_sql} AS v0_score,
+               {full_sql} AS full_score, e.bull_gate_ok
+        FROM market_activity_evaluations e
+        INNER JOIN (
+          SELECT session_date_et, MAX(captured_at) AS max_at
+          FROM market_activity_evaluations
+          GROUP BY session_date_et
+        ) latest
+          ON e.session_date_et = latest.session_date_et
+         AND e.captured_at = latest.max_at
+        ORDER BY e.session_date_et
+        """
+    ).fetchall()
+    seen: set[str] = set()
+    sessions: list[dict] = []
+    differ = 0
+    with_full = 0
+    for row in rows:
+        day = str(row["session_date_et"])
+        if day in seen:
+            continue
+        seen.add(day)
+        gate = row["v0_score"] if row["v0_score"] is not None else row["score"]
+        gate_score = int(gate)
+        full_raw = row["full_score"]
+        full_score = None if full_raw is None else int(full_raw)
+        bull = bool(row["bull_gate_ok"])
+        if full_score is None:
+            sessions.append(
+                {
+                    "session_date_et": day,
+                    "gate_score": gate_score,
+                    "full_score": None,
+                    "verdict_differs": None,
+                    "note": "full score not stored",
+                }
+            )
+            continue
+        with_full += 1
+        v0_allow = authorize_trade(
+            score=gate_score,
+            band=band_for_score(gate_score),
+            bull_gate_ok=bull,
+            day_gate_mode=mode,
+        )
+        full_allow = authorize_trade(
+            score=full_score,
+            band=band_for_score(full_score),
+            bull_gate_ok=bull,
+            day_gate_mode=mode,
+        )
+        differs = v0_allow != full_allow
+        if differs:
+            differ += 1
+            note = "day-gate verdict would differ"
+        elif v0_allow:
+            note = "both allow"
+        else:
+            note = "both block"
+        sessions.append(
+            {
+                "session_date_et": day,
+                "gate_score": gate_score,
+                "full_score": full_score,
+                "verdict_differs": differs,
+                "note": note,
+            }
+        )
+    report["stored_rows"] = len(sessions)
+    report["rows_with_full_score"] = with_full
+    report["sessions"] = sessions
+    report["verdicts_that_differ"] = differ
+    if not report["full_score_column"]:
+        report["history_note"] = (
+            "This database has evaluations but no full_score column yet. "
+            + VWAP_HISTORY_NOTE
+        )
+    return report
+
+
+def format_shadow_report(report: dict) -> str:
+    flag = "ON" if report.get("flag_enabled") else "OFF"
+    lines = [
+        "Market Activity shadow comparison",
+        f"Day gate mode: {report.get('day_gate_mode')}",
+        (
+            f"{FULL_COMPONENTS_ENV} is {flag}. "
+            "The live gate uses the 6-part score unless the flag is ON."
+        ),
+        "Thresholds unchanged: produce 50, preserve 60 and SPY 20-day return above 0, flip 45.",
+        f"Stored sessions: {report.get('stored_rows', 0)}",
+        f"Sessions with a full score: {report.get('rows_with_full_score', 0)}",
+        str(report.get("history_note") or VWAP_HISTORY_NOTE),
+        "",
+        f"{'date':<12} {'gate':>6} {'full':>6} {'differs':>8}  note",
+    ]
+    sessions = report.get("sessions") or []
+    if not sessions:
+        lines.append("(no stored sessions)")
+    for row in sessions:
+        full = "n/a" if row.get("full_score") is None else str(row["full_score"])
+        if row.get("verdict_differs") is None:
+            differs = "n/a"
+        else:
+            differs = "yes" if row["verdict_differs"] else "no"
+        lines.append(
+            f"{row['session_date_et']:<12} {row['gate_score']:>6} {full:>6} {differs:>8}  {row['note']}"
+        )
+    lines.append("")
+    lines.append(
+        "Sessions whose day-gate verdict would differ: "
+        f"{report.get('verdicts_that_differ', 0)}"
+    )
+    return "\n".join(lines)

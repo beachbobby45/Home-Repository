@@ -487,6 +487,36 @@ main {
   background: rgba(239, 68, 68, 0.12);
 }
 
+.ma-score-pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  font-size: 0.78rem;
+  margin-top: 0.35rem;
+}
+
+.ma-reading {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.today-ma {
+  margin: 0.35rem 0 0.75rem;
+}
+
+.ma-breakdown-item.ma-breakdown-wide {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+}
+
+.ma-breakdown-item .ma-sub {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 400;
+}
+
 .ma-bull.off {
   font-size: 0.78rem;
   color: #fcd34d;
