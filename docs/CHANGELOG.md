@@ -2,6 +2,13 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.33 — After-close project Python
+
+- The 4:30 PM LaunchAgent (`scripts/run_ingest_scheduled_mac.sh afterclose`) called bare `python3` for the 14-day screener and the daily close. Under launchd that is macOS `/usr/bin/python3` (3.8.2 on Bob's Mac), which crashed with `ModuleNotFoundError: No module named 'zoneinfo'`. Ingest already used the project interpreter from `scripts/_resolve_python_env.sh`. The screener and daily close now use that same interpreter. Each step's non-zero exit is written to `~/Library/Logs/investment-agent/ingest.log`. A screener failure does not skip the daily close.
+- The other LaunchAgent jobs were already on the project interpreter: morning ingest, intraday rhythm, morning health, and the paper-worker, execution-worker, and dashboard plists (`${PYTHON}` from `scripts/resolve_python.sh`). No bare `python3` there.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1.
+
 ## 0.9.30 — Robinhood account mirror
 
 - The Account tab shows a read-only Robinhood mirror beside the paper ledger: account picker (agentic account first, default individual account read-only), portfolio value and value-history chart, settled and unsettled cash, buying power (display only), positions, and order history. The header reads "Robinhood as of" an Eastern Time. A STALE warning appears when that time is older than 10 minutes during market hours, or 2 hours otherwise. Until the first file arrives, the panel says "Awaiting first Robinhood snapshot".
