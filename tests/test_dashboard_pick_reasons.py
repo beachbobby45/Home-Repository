@@ -273,7 +273,7 @@ class PickReasonTests(unittest.TestCase):
         self.assertIn("Walk-forward replay", html)
         self.assertIn("Daily attendance:", html)
         self.assertNotIn("September paper", html)
-        self.assertIn("style.css?v=0.9.30", html)
+        self.assertIn("style.css?v=0.9.32", html)
         self.assertIn("setup-latest-release", html)
         self.assertNotIn("11:30 / MA", html)
         self.assertNotIn("use Trade tab", html)

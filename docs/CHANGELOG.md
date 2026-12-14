@@ -2,6 +2,14 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.32 — Weekday ingest schedule
+
+- Morning ingest (`com.investment-agent.ingest`, 6:30 AM) and after-close ingest (`com.investment-agent.ingest.afterclose`, 4:30 PM) now run Monday–Friday only. Each `StartCalendarInterval` is an array of five dicts, launchd Weekday 1–5, at the same hour and minute. A Saturday or Sunday no longer starts ingest, so a weekend run does not pause the dashboard.
+- Labels, log paths, the `morning` / `afterclose` arguments, and Mac-local 6:30 / 16:30 times are unchanged. The ingest runner still has no market-holiday check.
+- Reinstall on the Mac with `./scripts/install_ingest_schedule_mac.sh`.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. The six existing Market Activity weights are unchanged. Breadth and VWAP stay in shadow unless `MARKET_ACTIVITY_FULL_COMPONENTS` is on. The dashboard still binds to 127.0.0.1. `EXECUTION_LIVE` stays 0.
+
 ## 0.9.30 — Robinhood account mirror
 
 - The Account tab shows a read-only Robinhood mirror beside the paper ledger: account picker (agentic account first, default individual account read-only), portfolio value and value-history chart, settled and unsettled cash, buying power (display only), positions, and order history. The header reads "Robinhood as of" an Eastern Time. A STALE warning appears when that time is older than 10 minutes during market hours, or 2 hours otherwise. Until the first file arrives, the panel says "Awaiting first Robinhood snapshot".

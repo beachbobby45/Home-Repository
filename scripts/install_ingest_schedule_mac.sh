@@ -1,6 +1,7 @@
 #!/bin/bash
 # Install automatic daily ingest (no Terminal typing).
-# Runs: 6:30 AM incremental + 4:30 PM after-close refresh (Mac local time).
+# Runs Monday–Friday (launchd Weekday 1–5), Mac local time:
+#   6:30 AM incremental + 4:30 PM after-close refresh.
 # Mac must be awake at those times (or ingest runs at next wake).
 # Usage: ./scripts/install_ingest_schedule_mac.sh
 
@@ -46,12 +47,33 @@ cat > "$PLIST_PATH" <<EOF
     <string>morning</string>
   </array>
   <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>6</integer>
-    <key>Minute</key>
-    <integer>30</integer>
-  </dict>
+  <array>
+    <dict>
+      <key>Weekday</key><integer>1</integer>
+      <key>Hour</key><integer>6</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>2</integer>
+      <key>Hour</key><integer>6</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>3</integer>
+      <key>Hour</key><integer>6</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>4</integer>
+      <key>Hour</key><integer>6</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>5</integer>
+      <key>Hour</key><integer>6</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+  </array>
   <key>StandardOutPath</key>
   <string>${LOG_DIR}/ingest-morning.out.log</string>
   <key>StandardErrorPath</key>
@@ -81,12 +103,33 @@ cat > "$PLIST_AFTER_PATH" <<EOF
     <string>afterclose</string>
   </array>
   <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>16</integer>
-    <key>Minute</key>
-    <integer>30</integer>
-  </dict>
+  <array>
+    <dict>
+      <key>Weekday</key><integer>1</integer>
+      <key>Hour</key><integer>16</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>2</integer>
+      <key>Hour</key><integer>16</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>3</integer>
+      <key>Hour</key><integer>16</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>4</integer>
+      <key>Hour</key><integer>16</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>5</integer>
+      <key>Hour</key><integer>16</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+  </array>
   <key>StandardOutPath</key>
   <string>${LOG_DIR}/ingest-afterclose.out.log</string>
   <key>StandardErrorPath</key>
@@ -101,7 +144,7 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST_AFTER_PATH"
 launchctl enable "gui/$(id -u)/$PLIST_AFTER"
 
 echo ""
-echo "Automatic ingest installed (Mac local time):"
+echo "Automatic ingest installed (Mac local time, Monday–Friday):"
 echo "  6:30 AM  — morning incremental ingest"
 echo "  4:30 PM  — after-close ingest + screener + daily close report"
 echo ""
