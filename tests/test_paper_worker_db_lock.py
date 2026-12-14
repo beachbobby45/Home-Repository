@@ -62,6 +62,19 @@ def _loop(conn: sqlite3.Connection, **overrides) -> None:
     WORKER.run_paper_worker_loop(conn, **kwargs)
 
 
+def test_tick_lines_flush_plain_and_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """launchd block-buffers stdout. Each tick print must flush."""
+    seen: list[object] = []
+
+    def capture(*_args: object, **kwargs: object) -> None:
+        seen.append(kwargs.get("flush"))
+
+    monkeypatch.setattr("builtins.print", capture)
+    WORKER._print_tick(_ok(), json_out=False)
+    WORKER._print_tick(_ok(), json_out=True)
+    assert seen == [True, True]
+
+
 def test_worker_busy_timeout_is_10s_and_shared_default_stays_60s(tmp_path: Path) -> None:
     assert WORKER.PAPER_WORKER_BUSY_TIMEOUT_SEC == 10.0
     assert "timeout=PAPER_WORKER_BUSY_TIMEOUT_SEC" in inspect.getsource(WORKER.main)
