@@ -13,6 +13,7 @@ produce ≥50, flip/exit floor 45).
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,8 @@ from investment_agent.watchlist import (
     merge_special_watch_tickers,
     upsert_tickers,
 )
+
+logger = logging.getLogger(__name__)
 
 ET = ZoneInfo("America/New_York")
 
@@ -624,14 +627,24 @@ def morning_assessment_tickers(
     """
     special = load_special_watch_tickers(conn, preset=special_watch_preset)
     handoff = load_overnight_handoff(conn)
-    if handoff is None and refresh_if_missing:
-        handoff = run_overnight_funnel(
-            conn,
-            shortlist_size=shortlist_size,
-            special_watch_preset=special_watch_preset,
-            force_special_watch=True,
-            persist=True,
-        )
+    # A handoff older than 36h is stale=True and is rebuilt before morning prep
+    # uses it. If the rebuild raises, the stale handoff is kept. stale is None
+    # when the timestamp cannot be parsed; that is not a rebuild.
+    if refresh_if_missing and (handoff is None or handoff.get("stale") is True):
+        try:
+            handoff = run_overnight_funnel(
+                conn,
+                shortlist_size=shortlist_size,
+                special_watch_preset=special_watch_preset,
+                force_special_watch=True,
+                persist=True,
+            )
+        except Exception:
+            logger.warning(
+                "Overnight funnel rebuild failed; morning prep continues with the %s handoff",
+                "missing" if handoff is None else "stale",
+                exc_info=True,
+            )
     shortlist_rows = list((handoff or {}).get("shortlist") or [])
     shortlist_rows = union_special_watch_into_shortlist(shortlist_rows, special)
     trade_tickers = [

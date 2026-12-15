@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import sys
 import tempfile
@@ -20,6 +21,7 @@ from investment_agent.overnight_funnel import (
     load_special_watch_tickers,
     morning_assessment_tickers,
     run_overnight_funnel,
+    save_overnight_handoff,
     stage0_filter_eligible,
     union_special_watch_into_shortlist,
 )
@@ -249,6 +251,145 @@ def test_run_overnight_funnel_includes_special_watch_every_day():
         for t in special:
             assert t in morning["tickers"]
 
+        conn.close()
+
+
+def _open_funnel_db(tmp: str) -> tuple[sqlite3.Connection, Path]:
+    path = Path(tmp) / "funnel.db"
+    init_db(path)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    add_special_watch_ticker(conn, "datacenter_us", "KEEPME")
+    conn.commit()
+    return conn, path
+
+
+def _store_handoff(conn: sqlite3.Connection, path: Path, generated_at: str, ticker: str) -> None:
+    save_overnight_handoff(
+        conn,
+        {
+            "generated_at": generated_at,
+            "session_date_et": "2026-12-01",
+            "shortlist": [{"ticker": ticker, "opportunity_score": 80, "plan_complete": True}],
+        },
+        db_path=path,
+    )
+    conn.commit()
+
+
+def test_stale_handoff_rebuilds_and_keeps_special_watch(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        conn, path = _open_funnel_db(tmp)
+        old = (datetime.now(timezone.utc) - timedelta(hours=48)).replace(microsecond=0).isoformat()
+        _store_handoff(conn, path, old, "OLDNAME")
+        calls: list[dict] = []
+
+        def fake_run(conn_arg, **kwargs):
+            calls.append(kwargs)
+            return {
+                "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                "stale": False,
+                "shortlist": [{"ticker": "NEWNAME", "opportunity_score": 90, "plan_complete": True}],
+            }
+
+        monkeypatch.setattr("investment_agent.overnight_funnel.run_overnight_funnel", fake_run)
+        skipped = morning_assessment_tickers(conn, refresh_if_missing=False)
+        assert calls == []
+        assert "OLDNAME" in skipped["tickers"]
+        assert "KEEPME" in skipped["tickers"]
+        assert skipped["from_overnight"] is False
+
+        morning = morning_assessment_tickers(conn, refresh_if_missing=True)
+        assert len(calls) == 1
+        assert calls[0]["persist"] is True
+        assert calls[0]["force_special_watch"] is True
+        assert calls[0]["special_watch_preset"] == SPECIAL_WATCH_PRESET
+        assert "NEWNAME" in morning["tickers"]
+        assert "OLDNAME" not in morning["tickers"]
+        assert "KEEPME" in morning["tickers"]
+        assert morning["special_watch_included"] is True
+        assert morning["from_overnight"] is True
+        conn.close()
+
+
+def test_fresh_handoff_does_not_rebuild(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        conn, path = _open_funnel_db(tmp)
+        now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        _store_handoff(conn, path, now, "FRESH")
+        calls: list[dict] = []
+        monkeypatch.setattr(
+            "investment_agent.overnight_funnel.run_overnight_funnel",
+            lambda *args, **kwargs: calls.append(kwargs),
+        )
+        morning = morning_assessment_tickers(conn, refresh_if_missing=True)
+        assert calls == []
+        assert "FRESH" in morning["tickers"]
+        assert "KEEPME" in morning["tickers"]
+        assert morning["special_watch_included"] is True
+        assert morning["from_overnight"] is True
+        assert morning["handoff"]["stale"] is False
+        conn.close()
+
+
+def test_unparseable_handoff_age_does_not_rebuild(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        conn, path = _open_funnel_db(tmp)
+        _store_handoff(conn, path, "not-a-timestamp", "KEPT")
+        calls: list[dict] = []
+        monkeypatch.setattr(
+            "investment_agent.overnight_funnel.run_overnight_funnel",
+            lambda *args, **kwargs: calls.append(kwargs),
+        )
+        morning = morning_assessment_tickers(conn, refresh_if_missing=True)
+        assert calls == []
+        assert morning["handoff"]["stale"] is None
+        assert "KEPT" in morning["tickers"]
+        assert "KEEPME" in morning["tickers"]
+        conn.close()
+
+
+def test_rebuild_failure_keeps_stale_handoff_and_special_watch(monkeypatch, caplog):
+    with tempfile.TemporaryDirectory() as tmp:
+        conn, path = _open_funnel_db(tmp)
+        old = (datetime.now(timezone.utc) - timedelta(hours=48)).replace(microsecond=0).isoformat()
+        _store_handoff(conn, path, old, "OLDNAME")
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("funnel down")
+
+        monkeypatch.setattr("investment_agent.overnight_funnel.run_overnight_funnel", boom)
+        with caplog.at_level(logging.WARNING, logger="investment_agent.overnight_funnel"):
+            morning = morning_assessment_tickers(conn, refresh_if_missing=True)
+        assert "OLDNAME" in morning["tickers"]
+        assert "KEEPME" in morning["tickers"]
+        assert morning["special_watch_included"] is True
+        assert morning["from_overnight"] is False
+        assert morning["handoff"]["stale"] is True
+        assert "stale" in caplog.text.lower()
+        conn.close()
+
+
+def test_missing_handoff_rebuild_failure_does_not_crash(monkeypatch, caplog):
+    with tempfile.TemporaryDirectory() as tmp:
+        conn, _path = _open_funnel_db(tmp)
+        # A handoff file next to the default database must not satisfy this case.
+        monkeypatch.setattr(
+            "investment_agent.overnight_funnel.load_overnight_handoff",
+            lambda *args, **kwargs: None,
+        )
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("funnel down")
+
+        monkeypatch.setattr("investment_agent.overnight_funnel.run_overnight_funnel", boom)
+        with caplog.at_level(logging.WARNING, logger="investment_agent.overnight_funnel"):
+            morning = morning_assessment_tickers(conn, refresh_if_missing=True)
+        assert morning["handoff"] is None
+        assert "KEEPME" in morning["tickers"]
+        assert morning["special_watch_included"] is True
+        assert morning["from_overnight"] is False
+        assert "missing" in caplog.text.lower()
         conn.close()
 
 

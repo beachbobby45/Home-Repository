@@ -2,6 +2,13 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.35 — Nightly overnight funnel
+
+- The Russell 1000 overnight funnel wrote `data/overnight_shortlist.json` and the `overnight_shortlist_latest` setting only when someone ran `scripts/run_end_of_day_mac.sh` or `scripts/run_overnight_funnel_mac.sh`. No LaunchAgent called it, so the handoff could sit for days (the last one was Dec 6). The 4:30 PM after-close job (`scripts/run_ingest_scheduled_mac.sh afterclose`) now runs `scripts/run_overnight_funnel.py --universe r1000` after the 14-day screener and before the daily close. It uses the project interpreter (`$PY`) and `PYTHONNOUSERSITE=1`. A funnel failure is written as ERROR to `~/Library/Logs/investment-agent/ingest.log` and does not skip the daily close. The plist is unchanged: `com.investment-agent.ingest.afterclose` already execs that script, so the next 4:30 PM run picks this up after a pull.
+- Morning prep rebuilt the handoff only when `load_overnight_handoff()` returned nothing. A handoff older than 36 hours is marked `stale=True` and was still copied into the morning working set. `morning_assessment_tickers` now rebuilds when `refresh_if_missing` is on and the handoff is missing or stale. Special Watch is still always unioned in. If the rebuild raises, morning prep logs a warning and continues with the handoff it already had.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1. `QUOTE_MAX_AGE` stays 15 minutes.
+
 ## 0.9.34 — 15-minute quotes
 
 - Quotes on the Mac were refreshed only when the intraday rhythm LaunchAgents ran. Between the hourly `trade_refresh` jobs the Today header said "Quotes are N minutes old" (`QUOTE_MAX_AGE` is still 15 minutes). A new quote-only job, `com.investment-agent.quotes15m`, runs Monday–Friday every 15 minutes from 9:30 through 16:00 ET (6:30–13:00 PT with `--pacific`). It fetches Finnhub quotes for the same small set the hourly refresh already quotes — SPY and the other regime indices, today's stored top picks, open paper and journal positions, and the open queue — and writes them with the existing `insert_quote` path. It does not rescore, and it does not change the intraday plists.
