@@ -238,6 +238,30 @@ def test_afterclose_logs_screener_failure_and_still_runs_daily_close():
     assert 'echo "ERROR: morning ingest exited $morning_rc"' in text
 
 
+def test_afterclose_runs_overnight_funnel_before_daily_close():
+    """Funnel sits between the screener and the daily close.
+
+    A non-zero funnel exit is logged and sets FAILED. It does not `exit`
+    before the daily close, so a funnel failure cannot skip that step.
+    """
+    text = (ROOT / "scripts/run_ingest_scheduled_mac.sh").read_text(encoding="utf-8")
+    screener = text.index("── scheduled screener after ingest ──")
+    funnel = text.index("── scheduled overnight funnel ──")
+    close = text.index("── scheduled daily close ──")
+    assert screener < funnel < close
+    command = (
+        'PYTHONNOUSERSITE=1 "$PY" "$ROOT/scripts/run_overnight_funnel.py"'
+        " --universe r1000 || funnel_rc=$?"
+    )
+    assert command in text
+    command_at = text.index(command)
+    assert funnel < command_at < close
+    between = text[command_at:close]
+    assert "exit " not in between
+    assert "FAILED=1" in between
+    assert 'echo "ERROR: scheduled overnight funnel exited $funnel_rc"' in between
+
+
 def test_python_launchagents_use_the_resolver_not_bare_python():
     for relative in LAUNCHAGENT_PYTHON_INSTALLERS:
         text = (ROOT / relative).read_text(encoding="utf-8")

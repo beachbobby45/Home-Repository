@@ -54,6 +54,8 @@ FRED + Finnhub quotes + yfinance daily bars
 
 - Module: `src/investment_agent/overnight_funnel.py`
 - CLI / Mac: `scripts/run_overnight_funnel.py`, `run_overnight_funnel_mac.sh`
+- Scheduled: `scripts/run_ingest_scheduled_mac.sh afterclose` runs `run_overnight_funnel.py --universe r1000` after the screener and before the daily close. A funnel failure is logged and does not skip the daily close. The LaunchAgent plist is not part of this step; it already execs that script.
+- Morning: `morning_assessment_tickers` rebuilds when `refresh_if_missing` is set and the handoff is missing or `stale` is True (>36h). Special Watch stays forced in. A rebuild error is logged; morning prep continues with the handoff it already had.
 - Expanded preset: `universe/r1000.txt` (`build_r1000_universe.py`)
 - Do **not** loosen the paper day gate: preserve ≥60 and SPY 20d > 0, produce ≥50, flip/exit floor 45. Special Watch must remain forced into morning assessment.
 

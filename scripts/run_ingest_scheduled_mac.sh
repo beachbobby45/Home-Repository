@@ -4,7 +4,7 @@
 #
 # Python steps use scripts/_resolve_python_env.sh ($PY). Under launchd, bare
 # python3 is macOS /usr/bin/python3 (3.8 on Bob's Mac) and cannot import zoneinfo.
-# A screener failure is logged and does not skip the daily close.
+# A screener or overnight-funnel failure is logged and does not skip the daily close.
 
 set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -50,6 +50,13 @@ case "$MODE" in
       "$PY" "$ROOT/scripts/run_period_screener.py" --days 14 --save || screener_rc=$?
       if [[ "$screener_rc" -ne 0 ]]; then
         echo "ERROR: scheduled screener exited $screener_rc"
+        FAILED=1
+      fi
+      echo "── scheduled overnight funnel ──"
+      funnel_rc=0
+      PYTHONNOUSERSITE=1 "$PY" "$ROOT/scripts/run_overnight_funnel.py" --universe r1000 || funnel_rc=$?
+      if [[ "$funnel_rc" -ne 0 ]]; then
+        echo "ERROR: scheduled overnight funnel exited $funnel_rc"
         FAILED=1
       fi
       echo "── scheduled daily close ──"
