@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-__version__ = "0.9.37"
-__release_name__ = "Unique ranked tickers"
-__release_tag__ = "v0.9.37-unique-ranked-tickers"
+__version__ = "0.9.38"
+__release_name__ = "Quiet snapshot load"
+__release_tag__ = "v0.9.38-quiet-snapshot-load"
 
 
 def version_info() -> dict[str, str]:
