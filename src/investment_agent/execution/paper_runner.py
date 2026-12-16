@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from investment_agent.account import get_day_gate_mode
@@ -30,6 +30,7 @@ from investment_agent.execution.paper_ledger import (
     PAPER_STARTING_CASH,
     apply_round_trip,
     ensure_paper_accounts,
+    ensure_paper_schema,
     get_paper_balance,
     get_session_log,
     list_session_logs,
@@ -38,9 +39,15 @@ from investment_agent.execution.paper_ledger import (
     upsert_session_log,
 )
 from investment_agent.execution.paper_shadow import (
+    merge_closeout_payload,
     candidates_from_selection,
+    closeout_unfilled,
+    finalize_stuck_shadow_ranks,
+    ledger_fingerprint,
     record_shadow_session,
+    session_entry_window_closed,
     shadow_rank_report,
+    stored_trade_levels,
 )
 from investment_agent.execution.paper_sim import (
     ENTRY_TYPE_OPENING_DRIVE,
@@ -594,7 +601,12 @@ def _process_arm(
             "detail": sim.get("detail"),
             "settled_cash_after": float(bal["settled_cash"]),
             "equity_after": float(bal["equity"]),
-            "payload_json": sim,
+            "payload_json": {
+                **sim,
+                "limit_buy": float(signal["limit_buy"]),
+                "limit_sell": float(signal["limit_sell"]),
+                "stop": float(signal["stop"]),
+            },
         }
         upsert_session_log(conn, row)
         if row["filled"]:
@@ -722,6 +734,119 @@ def _process_arm(
     }
 
 
+def finalize_stuck_session_logs(
+    conn: sqlite3.Connection,
+    *,
+    today: str,
+    as_of_et: datetime | None,
+    force_complete: bool = False,
+    bars_for: Callable[[str, str], list[dict]] | None = None,
+) -> dict[str, Any]:
+    """Close unfilled session rows once their entry window is over.
+
+    ``all_signals`` proposes with ``persist_plan=False``. A later empty
+    re-propose used to preserve ``in_progress`` forever. This pass finishes
+    those rows, and the same statuses left on earlier sessions. It does not
+    update filled rows and does not move cash.
+    """
+    ensure_paper_schema(conn)
+    before = ledger_fingerprint(conn)
+    now = datetime.now(ET).replace(microsecond=0).isoformat()
+    finalized: list[dict[str, Any]] = []
+    rows = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT * FROM paper_session_logs
+            WHERE COALESCE(filled, 0) = 0
+              AND status IN ('in_progress', 'waiting_signal')
+            ORDER BY session_date_et, account_name
+            """
+        )
+    ]
+    for row in rows:
+        status = str(row.get("status") or "").strip()
+        if status not in {"in_progress", "waiting_signal"} or row.get("filled"):
+            continue
+        day = str(row.get("session_date_et") or "")[:10]
+        if not session_entry_window_closed(
+            day,
+            today=today,
+            as_of_et=as_of_et,
+            force_complete=force_complete,
+        ):
+            continue
+        levels = stored_trade_levels(row)
+        ticker = str(row.get("ticker") or "").upper()
+        bars: list[dict] = []
+        if levels is not None and ticker and bars_for is not None:
+            bars = list(bars_for(ticker, day) or [])
+        if levels is None:
+            closeout = closeout_unfilled(
+                bars=None,
+                buy=None,
+                sell=None,
+                stop=None,
+                shares=None,
+                entry_type=None,
+                session_date=day,
+            )
+        else:
+            buy, sell, stop, entry_type, shares = levels
+            closeout = closeout_unfilled(
+                bars=bars,
+                buy=buy,
+                sell=sell,
+                stop=stop,
+                shares=shares,
+                entry_type=entry_type,
+                session_date=day,
+            )
+        payload = merge_closeout_payload(row, closeout)
+        cur = conn.execute(
+            """
+            UPDATE paper_session_logs
+            SET status = ?,
+                scenario = ?,
+                filled = 0,
+                net_pnl = ?,
+                detail = ?,
+                payload_json = ?,
+                updated_at = ?
+            WHERE id = ?
+              AND COALESCE(filled, 0) = 0
+              AND status IN ('in_progress', 'waiting_signal')
+            """,
+            (
+                closeout["status"],
+                closeout["scenario"],
+                closeout["net_pnl"],
+                closeout["detail"],
+                payload,
+                now,
+                int(row["id"]),
+            ),
+        )
+        if cur.rowcount != 1:
+            continue
+        finalized.append(
+            {
+                "id": int(row["id"]),
+                "session_date_et": day,
+                "account_name": row.get("account_name"),
+                "ticker": ticker or None,
+                "scenario": closeout["scenario"],
+                "resimulated": bool(closeout.get("resimulated")),
+            }
+        )
+    after = ledger_fingerprint(conn)
+    return {
+        "ok": True,
+        "finalized": finalized,
+        "capital_unchanged": before == after,
+    }
+
+
 def run_paper_tick(
     conn: sqlite3.Connection,
     *,
@@ -737,6 +862,35 @@ def run_paper_tick(
     if get_ledger_source(conn) != LEDGER_SOURCE_PAPER:
         set_ledger_source(conn, LEDGER_SOURCE_PAPER)
     day = (session_date_et or today_et_str())[:10]
+    as_of = datetime.now(ET)
+
+    def _bars_for_session(ticker: str, session_date: str) -> list[dict]:
+        if not ticker:
+            return []
+        return _fetch_day_bars(
+            str(ticker).upper(),
+            session_date[:10],
+            lookback_days=lookback_days,
+        )
+
+    def _sweep_stuck() -> dict[str, Any]:
+        # Past sessions, and today's leftovers after 12:30 ET. Filled rows stay.
+        shadow_closed = finalize_stuck_shadow_ranks(
+            conn,
+            today=day,
+            as_of_et=as_of,
+            force_complete=force_complete,
+            bars_for=_bars_for_session,
+        )
+        sessions_closed = finalize_stuck_session_logs(
+            conn,
+            today=day,
+            as_of_et=as_of,
+            force_complete=force_complete,
+            bars_for=_bars_for_session,
+        )
+        return {"shadow": shadow_closed, "sessions": sessions_closed}
+
     try:
         day_date = date.fromisoformat(day)
     except ValueError:
@@ -758,6 +912,7 @@ def run_paper_tick(
             "signal": None,
             "arms": [],
             "balances": {n: get_paper_balance(conn, n) for n in PAPER_ACCOUNTS},
+            "stuck_rows": _sweep_stuck(),
         }
     settle_due_cash(conn, session_date_et=day)
 
@@ -767,9 +922,9 @@ def run_paper_tick(
             "session_date_et": day,
             "error": "kill_switch_active",
             "balances": {n: get_paper_balance(conn, n) for n in PAPER_ACCOUNTS},
+            "stuck_rows": _sweep_stuck(),
         }
 
-    as_of = datetime.now(ET)
     primary_mode = get_allocation_mode(conn)
     # Shadow book: always #1-only selection for comparison when primary is top-3.
     shadow_mode = (
@@ -941,6 +1096,7 @@ def run_paper_tick(
         "fill_mode": resolve_fill_mode(),
         "shadow_ranks": shadow,
         "second_leg": second_leg,
+        "stuck_rows": _sweep_stuck(),
     }
 
 
