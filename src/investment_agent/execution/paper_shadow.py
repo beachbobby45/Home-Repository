@@ -63,29 +63,54 @@ def ensure_shadow_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SHADOW_SQL)
 
 
+def _norm_ticker(value: object) -> str:
+    return str(value or "").strip().upper()
+
+
 def candidates_from_selection(selection: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Prep ranks #1–#3 from a propose selection audit. Missing levels are skipped."""
+    """Prep ranks #1–#3 from a propose selection audit.
+
+    Missing levels are skipped. The same ticker keeps its best rank. When a
+    duplicate ticker is dropped, the remaining names are rewritten to ranks
+    1..N so the shadow slots stay contiguous.
+    """
     if not isinstance(selection, dict):
         return []
     rows = selection.get("scored") or []
-    chosen: list[dict[str, Any]] = []
-    seen: set[int] = set()
-    for row in rows:
+    pending: list[tuple[int, int, dict[str, Any]]] = []
+    for index, row in enumerate(rows):
         if not isinstance(row, dict):
             continue
         try:
             rank = int(row.get("rank") or 0)
         except (TypeError, ValueError):
             continue
-        if rank not in SHADOW_RANKS or rank in seen:
+        if rank not in SHADOW_RANKS:
             continue
-        if not row.get("ticker") or row.get("limit_buy") is None:
+        ticker = _norm_ticker(row.get("ticker"))
+        if not ticker or row.get("limit_buy") is None:
             continue
         if row.get("limit_sell") is None or row.get("stop") is None:
             continue
-        seen.add(rank)
+        pending.append((rank, index, {**row, "ticker": ticker, "rank": rank}))
+
+    pending.sort(key=lambda item: (item[0], item[1]))
+    chosen: list[dict[str, Any]] = []
+    seen_ranks: set[int] = set()
+    seen_tickers: set[str] = set()
+    dropped_ticker = False
+    for rank, _index, row in pending:
+        ticker = str(row["ticker"])
+        if ticker in seen_tickers:
+            dropped_ticker = True
+            continue
+        if rank in seen_ranks:
+            continue
+        seen_ranks.add(rank)
+        seen_tickers.add(ticker)
         chosen.append(row)
-    chosen.sort(key=lambda item: int(item["rank"]))
+    if dropped_ticker:
+        chosen = [{**row, "rank": index} for index, row in enumerate(chosen, start=1)]
     return chosen
 
 
