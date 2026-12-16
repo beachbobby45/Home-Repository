@@ -2,6 +2,13 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.37 — Unique ranked tickers
+
+- On 2026-12-15 at 9:36 ET the shadow top-3 stored PPC, JBS, JBS. `ticker_metrics` had one JBS row for each `computed_at`, so this was not two metric rows at the same time. `build_ranked_candidates` appended every period row, and the live-card pass never recorded the ticker it had just added, so a second card — or the same symbol with different case or spaces — became a second ranked row. `resolve_actionable_picks` then gave each of those rows its own `prep_rank`. `candidates_from_selection` only dropped a repeated rank number, so rank 2 and rank 3 could both be JBS.
+- Ranked candidates, actionable picks, and the shadow top-3 now keep one row per ticker. The symbol is stripped and uppercased. The higher-ranked copy is the one that stays. A name the period pass already took, including one the rank gate excluded, is not added again from the live cards. When a duplicate ticker is removed from the shadow list, the remaining names are rewritten to ranks 1..N.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1. `QUOTE_MAX_AGE` stays 15 minutes.
+
 ## 0.9.36 — Close stuck paper rows
 
 - A paper tick only rewrote shadow ranks that were still in that tick's selection, and it only opened the session date it was called with. A rank that a later re-propose dropped (2026-12-14 SPXC and ZBRA, 2026-12-15 JBS) stayed `in_progress` with `filled=0` after the 12:30 ET entry deadline and on later days. `all_signals` proposes without saving an armed plan, so when the re-propose came back empty the worker kept the open row (2026-12-14 DXCM, 2026-12-15 PPC) instead of finishing it. `gate_approved` had already closed those days as `skipped_gate`. None of these rows had filled, and cash was unchanged; they simply never closed.

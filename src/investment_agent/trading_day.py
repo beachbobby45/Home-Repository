@@ -61,6 +61,25 @@ TOP_PICK_NO_GO_DROP_PCT = 0.75  # aligns with stop width
 ACTIONABLE_PICK_SCAN = 10  # walk top N live ranked for tradability
 
 
+def _norm_ticker(value: object) -> str:
+    return str(value or "").strip().upper()
+
+
+def _dedupe_ticker_rows(rows: list[dict]) -> list[dict]:
+    """Keep the first row per ticker. Callers pass lists already best-first."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for row in rows:
+        sym = _norm_ticker(row.get("ticker"))
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        if row.get("ticker") != sym:
+            row = {**row, "ticker": sym}
+        out.append(row)
+    return out
+
+
 def _session_open_from_quote(quote: dict | None, fallback: float | None = None) -> float | None:
     if not quote:
         return fallback
@@ -406,11 +425,13 @@ def _live_ranked_candidates(conn: sqlite3.Connection, limit: int = ACTIONABLE_PI
         r for r in ranked
         if r.get("live_pass_today") and r.get("passes_dollar_rank_gate", True)
     ]
-    pinned = get_setting(conn, "pinned_pick_ticker", "").strip().upper()
+    live = _dedupe_ticker_rows(live)
+    pinned = _norm_ticker(get_setting(conn, "pinned_pick_ticker", ""))
     if pinned:
-        pin_row = next((r for r in ranked if r["ticker"] == pinned), None)
+        pin_row = next((r for r in ranked if _norm_ticker(r.get("ticker")) == pinned), None)
         if pin_row:
-            live = [pin_row] + [r for r in live if r["ticker"] != pinned]
+            pin_row = {**pin_row, "ticker": pinned}
+            live = [pin_row] + [r for r in live if _norm_ticker(r.get("ticker")) != pinned]
     return live[:limit]
 
 
@@ -436,11 +457,20 @@ def resolve_actionable_picks(
     candidates = _live_ranked_candidates(conn)
     want = max(1, int(limit))
     hard_drop = {"NOT_TRADABLE"} if allow_caution else {"NOT_TRADABLE", "CAUTION"}
+    seen: set[str] = set()
 
     for idx, row in enumerate(candidates):
         if len(selected) >= want:
             break
-        sym = row["ticker"]
+        original = row.get("ticker")
+        sym = _norm_ticker(original)
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        row = {**row, "ticker": sym}
+        quote = quotes.get(original) if isinstance(quotes, dict) else None
+        if not quote:
+            quote = quotes.get(sym) if isinstance(quotes, dict) else None
         if confirmation_filter is not None and not confirmation_filter(sym, idx):
             skipped.append({
                 "ticker": sym,
@@ -449,7 +479,6 @@ def resolve_actionable_picks(
                 "verdict": "NOT_CONFIRMED",
             })
             continue
-        quote = quotes.get(sym)
         if not quote or not quote.get("price"):
             skipped.append({
                 "ticker": sym,
