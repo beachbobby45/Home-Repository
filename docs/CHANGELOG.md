@@ -2,6 +2,14 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.38 — Quiet snapshot load
+
+- On 2026-12-14 and 2026-12-15, `paper-worker.err.log` recorded `account snapshot load failed (OperationalError)` with no timestamp and no exception text. Those ticks were the same ones that logged `paper-worker: DB busy (ingest?), skipping this tick`, during morning ingest and the 4:30–4:55 PM PT after-close window. `account_snapshot.json` loaded cleanly once ingest finished. The worker still wrote that unchanged snapshot into SQLite every 60 seconds.
+- A snapshot load that hits SQLite `database is locked` or `database is busy` is now a quiet retry. It does not write a stderr line. The worker skips that tick with the existing `paper-worker: DB busy (ingest?), skipping this tick` line and tries again on the next loop. Any other snapshot or pull failure is logged with a UTC timestamp and a sanitized message. Tokens and secrets are redacted. A digit run longer than 4 is kept as its last 4 only.
+- The loop still fast-forwards the ia-results clone every tick, so a new commit shows up immediately. After a successful load, the same HEAD and the same snapshot bytes are not written into SQLite again. The first load after the process starts still runs. A changed snapshot file loads on that tick even when HEAD has not moved.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1. `QUOTE_MAX_AGE` stays 15 minutes.
+
 ## 0.9.37 — Unique ranked tickers
 
 - On 2026-12-15 at 9:36 ET the shadow top-3 stored PPC, JBS, JBS. `ticker_metrics` had one JBS row for each `computed_at`, so this was not two metric rows at the same time. `build_ranked_candidates` appended every period row, and the live-card pass never recorded the ticker it had just added, so a second card — or the same symbol with different case or spaces — became a second ranked row. `resolve_actionable_picks` then gave each of those rows its own `prep_rank`. `candidates_from_selection` only dropped a repeated rank number, so rank 2 and rank 3 could both be JBS.

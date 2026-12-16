@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -19,15 +21,18 @@ sys.path.insert(0, str(ROOT / "src"))
 from fastapi.testclient import TestClient
 
 from investment_agent.broker.client import StubBrokerClient, fixture_paper_snapshot
+from investment_agent.broker import ia_snapshot as ia_snapshot_mod
 from investment_agent.broker.ia_snapshot import (
     EMPTY_MESSAGE,
     SnapshotRejected,
     in_market_hours,
     load_account_snapshot,
+    pull_and_load_ia_results,
     robinhood_mirror,
     snapshot_is_stale,
     validate_snapshot,
 )
+from investment_agent.broker.sync import sync_account_snapshot
 from investment_agent.broker.sync import sync_from_client
 from investment_agent.dashboard.app import app
 from investment_agent.db import connect, init_db
@@ -283,6 +288,190 @@ class SnapshotApiTests(unittest.TestCase):
                     self.assertEqual(data["example_label"], "example data")
                     self.assertEqual(data["selected_id"], "agentic")
                     self.assertTrue(data["header"].startswith("Robinhood as of "))
+
+
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_TOKEN = "ghp_SUPERSECRETTOKENVALUE"
+_ACCOUNT = "555001234567"
+
+
+def _git(directory: Path, *args: str) -> None:
+    env = os.environ.copy()
+    env["GIT_AUTHOR_NAME"] = "snapshot-test"
+    env["GIT_AUTHOR_EMAIL"] = "snapshot-test@example.com"
+    env["GIT_COMMITTER_NAME"] = "snapshot-test"
+    env["GIT_COMMITTER_EMAIL"] = "snapshot-test@example.com"
+    proc = subprocess.run(
+        ["git", "-C", str(directory), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"git {args[0]} failed: {proc.stderr}")
+
+
+class SnapshotFailureLoggingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "t.db"
+        init_db(self.db)
+        self.conn = connect(self.db)
+        self.directory = Path(self.tmp.name) / "ia-results"
+        self.directory.mkdir()
+        self.snapshot_path = self.directory / "account_snapshot.json"
+        self.snapshot_path.write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+        ia_snapshot_mod._LOADED_SNAPSHOTS.clear()
+
+    def tearDown(self) -> None:
+        self.conn.close()
+        self.tmp.cleanup()
+        ia_snapshot_mod._LOADED_SNAPSHOTS.clear()
+
+    def test_locked_and_busy_errors_are_a_quiet_retry(self) -> None:
+        for message in ("database is locked", "database is busy", "SQLITE_BUSY"):
+            with self.subTest(message=message):
+                ia_snapshot_mod._LOADED_SNAPSHOTS.clear()
+
+                def boom(_conn, _validated, message=message):
+                    raise sqlite3.OperationalError(message)
+
+                with patch("investment_agent.broker.ia_snapshot._apply_snapshot", boom):
+                    with self.assertNoLogs("investment_agent.broker.ia_snapshot", level="WARNING"):
+                        result = load_account_snapshot(self.conn, directory=self.directory)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["reason"], "busy")
+                self.assertTrue(result["retry"])
+                self.assertIsNone(result["warning"])
+                self.conn.rollback()
+
+    def test_real_sqlite_lock_is_a_quiet_retry(self) -> None:
+        self.conn.commit()
+        self.conn.execute("PRAGMA busy_timeout = 0")
+        locker = sqlite3.connect(self.db, timeout=0.1)
+        locker.execute("BEGIN EXCLUSIVE")
+        try:
+            with self.assertNoLogs("investment_agent.broker.ia_snapshot", level="WARNING"):
+                result = load_account_snapshot(self.conn, directory=self.directory)
+            self.assertEqual(result["reason"], "busy")
+            self.assertTrue(result["retry"])
+            self.assertIsNone(result["warning"])
+        finally:
+            locker.rollback()
+            locker.close()
+            self.conn.rollback()
+
+    def test_non_lock_error_logs_a_timestamped_sanitized_message(self) -> None:
+        detail = f"sync failed token={_TOKEN} bearer {_TOKEN} account {_ACCOUNT}"
+
+        def boom(_conn, _validated):
+            raise RuntimeError(detail)
+
+        with patch("investment_agent.broker.ia_snapshot._apply_snapshot", boom):
+            with self.assertLogs("investment_agent.broker.ia_snapshot", level="WARNING") as captured:
+                result = load_account_snapshot(self.conn, directory=self.directory)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "invalid")
+        message = result["warning"]
+        self.assertIsInstance(message, str)
+        self.assertRegex(message, _STAMP)
+        self.assertIn("RuntimeError", message)
+        self.assertIn("account snapshot load failed", message)
+        self.assertNotEqual(message, "account snapshot load failed (RuntimeError)")
+        self.assertNotEqual(message, "RuntimeError")
+        self.assertNotIn(_TOKEN, message)
+        self.assertNotIn(_ACCOUNT, message)
+        self.assertIn("***4567", message)
+        self.assertIn("[redacted]", message)
+        logged = "\n".join(captured.output)
+        self.assertIn(message, logged)
+        self.assertNotIn(_TOKEN, logged)
+        self.assertNotIn(_ACCOUNT, logged)
+        for record in captured.records:
+            self.assertNotEqual(record.getMessage(), "account snapshot load failed (RuntimeError)")
+            self.assertRegex(record.getMessage(), _STAMP)
+
+    def test_non_lock_operational_error_is_logged(self) -> None:
+        def boom(_conn, _validated):
+            raise sqlite3.OperationalError("no such table: broker_accounts")
+
+        with patch("investment_agent.broker.ia_snapshot._apply_snapshot", boom):
+            with self.assertLogs("investment_agent.broker.ia_snapshot", level="WARNING") as captured:
+                result = load_account_snapshot(self.conn, directory=self.directory)
+        self.assertFalse(result["ok"])
+        self.assertNotEqual(result["reason"], "busy")
+        message = result["warning"]
+        self.assertRegex(message, _STAMP)
+        self.assertIn("OperationalError", message)
+        self.assertIn("no such table: broker_accounts", message)
+        self.assertNotEqual(message, "account snapshot load failed (OperationalError)")
+        self.assertIn(message, "\n".join(captured.output))
+
+    def test_unchanged_head_and_snapshot_skip_reload_and_changes_load(self) -> None:
+        init = subprocess.run(
+            ["git", "init", "-b", "main", str(self.directory)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(init.returncode, 0, init.stderr)
+        _git(self.directory, "add", "account_snapshot.json")
+        _git(self.directory, "commit", "-m", "snapshot")
+
+        calls = {"n": 0}
+        pulls = {"n": 0}
+
+        def spy(conn, snapshot, **kwargs):
+            calls["n"] += 1
+            return sync_account_snapshot(conn, snapshot, **kwargs)
+
+        def fake_pull(directory=None):
+            pulls["n"] += 1
+            return {"ok": True, "warning": None}
+
+        with patch("investment_agent.broker.ia_snapshot.sync_account_snapshot", spy):
+            with patch("investment_agent.broker.ia_snapshot.pull_ia_results", fake_pull):
+                first = pull_and_load_ia_results(self.conn, directory=self.directory)
+                self.conn.commit()
+                self.assertTrue(first["ok"], first)
+                self.assertFalse(first.get("unchanged"))
+                self.assertEqual(calls["n"], 2)
+                self.assertEqual(pulls["n"], 1)
+                mirror = robinhood_mirror(self.conn)
+                self.assertEqual(mirror["accounts"][0]["balances"]["equity"], 15240.55)
+
+                second = pull_and_load_ia_results(self.conn, directory=self.directory)
+                self.assertTrue(second["ok"], second)
+                self.assertTrue(second["unchanged"])
+                self.assertTrue(second["skipped_reload"])
+                self.assertEqual(calls["n"], 2)
+                self.assertEqual(pulls["n"], 2)
+
+                _git(self.directory, "commit", "--allow-empty", "-m", "new head")
+                third = pull_and_load_ia_results(self.conn, directory=self.directory)
+                self.conn.commit()
+                self.assertTrue(third["ok"], third)
+                self.assertFalse(third.get("unchanged"))
+                self.assertEqual(calls["n"], 4)
+
+                payload = _load_example()
+                payload["as_of"] = "2026-12-16T18:00:00Z"
+                payload["accounts"][0]["balances"]["equity"] = 16000.0
+                payload["accounts"][0]["balances"]["portfolio_value"] = 16000.0
+                self.snapshot_path.write_text(json.dumps(payload), encoding="utf-8")
+                fourth = pull_and_load_ia_results(self.conn, directory=self.directory)
+                self.conn.commit()
+                self.assertTrue(fourth["ok"], fourth)
+                self.assertFalse(fourth.get("unchanged"))
+                self.assertEqual(calls["n"], 6)
+                refreshed = robinhood_mirror(self.conn)
+                self.assertEqual(refreshed["accounts"][0]["balances"]["equity"], 16000.0)
+                self.assertEqual(refreshed["as_of"], "2026-12-16T18:00:00Z")
+
+                fifth = pull_and_load_ia_results(self.conn, directory=self.directory)
+                self.assertTrue(fifth["unchanged"])
+                self.assertEqual(calls["n"], 6)
 
 
 class PullScriptTests(unittest.TestCase):

@@ -3,6 +3,8 @@
 
 Each loop also fast-forwards the read-only ia-results clone and loads
 account_snapshot.json when it is present. A missing repo is a warning.
+An unchanged HEAD and snapshot file are not written into SQLite again.
+A locked database during that load skips the tick and retries the next one.
 
 A locked database (ingest still writing) logs one line and waits for the
 next tick. The tick rolls back first, so nothing from that attempt is kept.
@@ -40,20 +42,31 @@ DB_BUSY_SKIP_LINE = "paper-worker: DB busy (ingest?), skipping this tick"
 
 
 def _pull_ia_results_quietly(conn) -> None:
-    """Read-only mirror refresh. Never raises and never places an order."""
+    """Read-only mirror refresh. Never places an order.
+
+    A locked database raises so this tick is skipped and retried. Any other
+    failure is printed with a timestamp and a sanitized message.
+    """
     try:
-        from investment_agent.broker.ia_snapshot import pull_and_load_ia_results
+        from investment_agent.broker.ia_snapshot import (
+            log_snapshot_failure,
+            pull_and_load_ia_results,
+        )
 
         mirrored = pull_and_load_ia_results(conn)
+        if mirrored.get("retry") or mirrored.get("reason") == "busy":
+            raise sqlite3.OperationalError("database is locked")
         if mirrored.get("ok"):
-            conn.commit()
+            if not mirrored.get("unchanged"):
+                conn.commit()
             return
-        print(
-            f"[paper-worker] ia-results: {mirrored.get('warning') or mirrored.get('reason') or 'not loaded'}",
-            flush=True,
-        )
+        warning = mirrored.get("warning") or mirrored.get("reason") or "not loaded"
+        print(f"[paper-worker] ia-results: {warning}", flush=True)
+    except sqlite3.OperationalError:
+        raise
     except Exception as exc:
-        print(f"[paper-worker] ia-results warning: {type(exc).__name__}", flush=True)
+        message = log_snapshot_failure("ia-results warning", exc)
+        print(f"[paper-worker] ia-results: {message}", flush=True)
 
 
 def db_error_is_locked(exc: BaseException) -> bool:

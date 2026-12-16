@@ -6,6 +6,7 @@ and stores it through ``sync_account_snapshot``. It never places an order.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -62,6 +63,20 @@ _ACCOUNT_TYPES = frozenset({"cash", "limited_margin", "margin"})
 _SIDES = frozenset({"buy", "sell"})
 # Order ids from the broker may be long digit strings. They are not account numbers.
 _LONG_DIGIT_OK_KEYS = frozenset({"order_id"})
+_SECRET_TEXT = re.compile(
+    r"(?i)(?:\b(?:bearer|token|password|secret|api[_-]?key|authorization)\b\s*[=:]\s*\S+"
+    r"|\bbearer\s+\S+"
+    r"|ghp_[A-Za-z0-9]+"
+    r"|github_pat_[A-Za-z0-9_]+"
+    r"|sk-[A-Za-z0-9]+"
+    r"|xox[baprs]-[A-Za-z0-9-]+)"
+)
+_HEAD = re.compile(r"[0-9a-fA-F]{7,64}")
+
+# Last successful SQLite load in this process, keyed by connection and snapshot path.
+# The paper worker still fast-forwards the clone every tick. It does not write the
+# snapshot again until HEAD or the file bytes change. A new process loads once.
+_LOADED_SNAPSHOTS: dict[str, str] = {}
 
 
 class SnapshotRejected(ValueError):
@@ -79,6 +94,47 @@ def ia_results_dir(directory: Path | None = None) -> Path:
 
 def snapshot_file(directory: Path | None = None) -> Path:
     return ia_results_dir(directory) / SNAPSHOT_NAME
+
+
+def db_error_is_locked(exc: BaseException) -> bool:
+    """True when SQLite is busy or locked and a later tick can retry."""
+    message = str(exc).lower()
+    return "database is locked" in message or "busy" in message
+
+
+def _utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sanitize_log_text(text: str) -> str:
+    """Redact secrets and mask digit runs longer than 4, keeping the last 4."""
+    cleaned = " ".join(str(text).split())
+    cleaned = _SECRET_TEXT.sub("[redacted]", cleaned)
+    cleaned = _LONG_DIGIT_RUN.sub(lambda match: "***" + match.group(0)[-4:], cleaned)
+    return cleaned[:300]
+
+
+def format_snapshot_failure(prefix: str, exc: BaseException) -> str:
+    """UTC timestamp plus a sanitized message. Never the exception type alone."""
+    detail = sanitize_log_text(str(exc)).strip()
+    if not detail or detail == type(exc).__name__:
+        detail = "no safe detail was attached"
+    return f"{_utc_stamp()} {prefix} ({type(exc).__name__}): {detail}"
+
+
+def log_snapshot_failure(prefix: str, exc: BaseException) -> str:
+    message = format_snapshot_failure(prefix, exc)
+    logger.warning("%s", message)
+    return message
+
+
+def _busy_snapshot_result() -> dict[str, Any]:
+    return {
+        "ok": False,
+        "reason": "busy",
+        "warning": None,
+        "retry": True,
+    }
 
 
 def in_market_hours(now: datetime) -> bool:
@@ -139,22 +195,87 @@ def validate_snapshot(data: Any) -> dict[str, Any]:
     }
 
 
+def _clone_directory(directory: Path | None, file_path: Path) -> Path:
+    if directory is not None:
+        return Path(directory).expanduser()
+    return file_path.parent
+
+
+def _clone_head(directory: Path) -> str | None:
+    """HEAD of the local clone.
+
+    Empty string means this directory is not a git repo, so the file hash is
+    enough. None means it is a repo but HEAD could not be read, so the caller
+    must load instead of trusting a cached fingerprint.
+    """
+    if not (directory / ".git").exists():
+        return ""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    head = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not _HEAD.fullmatch(head):
+        return None
+    return head
+
+
+def _fingerprint(directory: Path, content: bytes) -> str | None:
+    head = _clone_head(directory)
+    if head is None:
+        return None
+    digest = hashlib.sha256(content).hexdigest()
+    return f"{head}:{digest}"
+
+
+def _fingerprint_of_file(directory: Path | None, file_path: Path) -> str | None:
+    try:
+        content = file_path.read_bytes()
+    except OSError:
+        return None
+    return _fingerprint(_clone_directory(directory, file_path), content)
+
+
+def _snapshot_cache_key(conn: sqlite3.Connection, file_path: Path) -> str:
+    """Identity of this connection plus the snapshot path. Does not touch SQLite.
+
+    A new connection loads once. The paper worker keeps one connection open,
+    so later ticks can skip the write without taking a lock during ingest.
+    """
+    return f"{id(conn)}|{file_path.resolve()}"
+
+
 def load_account_snapshot(
     conn: sqlite3.Connection,
     *,
     directory: Path | None = None,
     path: Path | None = None,
 ) -> dict[str, Any]:
-    """Validate and store the snapshot. A missing or invalid file returns a warning and does not raise."""
+    """Validate and store the snapshot. A missing or invalid file returns a warning and does not raise.
+
+    A locked or busy database returns ``reason="busy"`` and does not log.
+    """
     file_path = path or snapshot_file(directory)
+    clone = _clone_directory(directory, file_path)
     try:
         if not file_path.is_file():
             warning = "account snapshot file is missing"
             logger.warning("%s (%s)", warning, file_path)
             return {"ok": False, "reason": "missing", "warning": warning}
         try:
-            payload = json.loads(file_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+            raw_bytes = file_path.read_bytes()
+        except OSError as exc:
+            message = log_snapshot_failure("account snapshot load failed", exc)
+            return {"ok": False, "reason": "invalid", "warning": message}
+        try:
+            payload = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError):
             warning = "account snapshot is not valid JSON"
             logger.warning(warning)
             return {"ok": False, "reason": "invalid", "warning": warning}
@@ -163,14 +284,17 @@ def load_account_snapshot(
         except SnapshotRejected as exc:
             logger.warning("account snapshot refused: %s", exc)
             return {"ok": False, "reason": "invalid", "warning": str(exc)}
-        return _apply_snapshot(conn, validated)
+        result = _apply_snapshot(conn, validated)
+        result["fingerprint"] = _fingerprint(clone, raw_bytes)
+        return result
+    except sqlite3.OperationalError as exc:
+        if db_error_is_locked(exc):
+            return _busy_snapshot_result()
+        message = log_snapshot_failure("account snapshot load failed", exc)
+        return {"ok": False, "reason": "invalid", "warning": message}
     except Exception as exc:
-        logger.warning("account snapshot load failed (%s)", type(exc).__name__)
-        return {
-            "ok": False,
-            "reason": "invalid",
-            "warning": "account snapshot could not be loaded",
-        }
+        message = log_snapshot_failure("account snapshot load failed", exc)
+        return {"ok": False, "reason": "invalid", "warning": message}
 
 
 def pull_ia_results(directory: Path | None = None) -> dict[str, Any]:
@@ -188,15 +312,16 @@ def pull_ia_results(directory: Path | None = None) -> dict[str, Any]:
             timeout=25,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        logger.warning("ia-results pull failed")
-        return {"ok": False, "warning": "ia-results pull failed"}
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        message = log_snapshot_failure("ia-results pull failed", exc)
+        return {"ok": False, "warning": message}
     err = (proc.stderr or "").strip()
     if err:
-        logger.warning("ia-results: %s", err.splitlines()[-1][:300])
+        logger.warning("%s ia-results: %s", _utc_stamp(), sanitize_log_text(err.splitlines()[-1]))
     if proc.returncode != 0:
-        return {"ok": False, "warning": err or "ia-results pull failed"}
-    return {"ok": True, "warning": err or None}
+        detail = sanitize_log_text(err) if err else "ia-results pull failed"
+        return {"ok": False, "warning": f"{_utc_stamp()} {detail}"}
+    return {"ok": True, "warning": sanitize_log_text(err) if err else None}
 
 
 def pull_and_load_ia_results(
@@ -204,19 +329,42 @@ def pull_and_load_ia_results(
     *,
     directory: Path | None = None,
 ) -> dict[str, Any]:
-    """Pull the private repo, then load whatever snapshot is already on disk. Never raises."""
+    """Pull the private repo, then load the snapshot when it changed. Never raises.
+
+    The clone is still fast-forwarded every call. SQLite is left alone when this
+    process already loaded the same HEAD and the same snapshot bytes.
+    """
     try:
         pulled = pull_ia_results(directory)
-        loaded = load_account_snapshot(conn, directory=directory)
+        file_path = snapshot_file(directory)
+        cache_key = _snapshot_cache_key(conn, file_path)
+        current = _fingerprint_of_file(directory, file_path)
+        if current is not None and current == _LOADED_SNAPSHOTS.get(cache_key):
+            return {
+                "ok": True,
+                "reason": None,
+                "warning": None,
+                "unchanged": True,
+                "skipped_reload": True,
+                "idempotent": True,
+                "pull": pulled,
+            }
+        loaded = load_account_snapshot(conn, directory=directory, path=file_path)
         loaded["pull"] = pulled
+        if loaded.get("retry") or loaded.get("reason") == "busy":
+            return loaded
+        fingerprint = loaded.get("fingerprint")
+        if loaded.get("ok") and isinstance(fingerprint, str) and fingerprint:
+            _LOADED_SNAPSHOTS[cache_key] = fingerprint
         return loaded
+    except sqlite3.OperationalError as exc:
+        if db_error_is_locked(exc):
+            return _busy_snapshot_result()
+        message = log_snapshot_failure("ia-results pull and load failed", exc)
+        return {"ok": False, "reason": "invalid", "warning": message}
     except Exception as exc:
-        logger.warning("ia-results pull and load failed (%s)", type(exc).__name__)
-        return {
-            "ok": False,
-            "reason": "invalid",
-            "warning": "ia-results pull and load failed",
-        }
+        message = log_snapshot_failure("ia-results pull and load failed", exc)
+        return {"ok": False, "reason": "invalid", "warning": message}
 
 
 def robinhood_mirror(
