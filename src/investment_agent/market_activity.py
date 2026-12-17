@@ -140,16 +140,27 @@ def _fetch_recent_bars(
     ticker: str,
     *,
     limit: int = 22,
+    on_or_before: str | None = None,
+    before: str | None = None,
 ) -> list[dict]:
+    where = "ticker = ?"
+    params: list[object] = [ticker.upper()]
+    if before is not None:
+        where += " AND date < ?"
+        params.append(before[:10])
+    elif on_or_before is not None:
+        where += " AND date <= ?"
+        params.append(on_or_before[:10])
+    params.append(limit)
     rows = conn.execute(
-        """
+        f"""
         SELECT date, close, volume
         FROM ohlcv_daily
-        WHERE ticker = ?
+        WHERE {where}
         ORDER BY date DESC
         LIMIT ?
         """,
-        (ticker.upper(), limit),
+        params,
     ).fetchall()
     return [
         {"date": row["date"], "close": float(row["close"]), "volume": int(row["volume"])}
@@ -200,8 +211,50 @@ def score_market_direction(index_changes: dict[str, float]) -> float | None:
     return _score_from_relative(avg_change, scale=2.0)
 
 
-def score_market_volume(conn: sqlite3.Connection) -> float | None:
-    bars = _fetch_recent_bars(conn, SPY_BENCHMARK, limit=VOLUME_WINDOW + 1)
+def _volume_session_is_partial(when: datetime, session_date: str) -> bool:
+    """True when today's SPY daily bar is still an unfinished session.
+
+    Morning ingest (6:30 AM PT, 9:30 AM ET) writes yfinance's current daily
+    bar into ohlcv_daily once. The next write is the 4:30 PM PT after-close
+    job. Live quote refresh does not update that volume, and the row has no
+    timestamp, so scaling it by elapsed minutes would still use the morning
+    snapshot. Before 16:00 ET, score the last completed session instead.
+
+    A session before wall-clock today is already complete, including a replay
+    of that morning. Weekends and NYSE holidays are not an open session. At
+    or after 16:00 ET the session bar is a full day.
+    """
+    session = date.fromisoformat(session_date[:10])
+    local = _as_et(when)
+    if local.date() != session or session != now_et().date():
+        return False
+    if not is_trading_day(session):
+        return False
+    return local.time() < MARKET_CLOSE_ET
+
+
+def score_market_volume(
+    conn: sqlite3.Connection,
+    *,
+    when: datetime | None = None,
+    session_date_et: str | None = None,
+) -> float | None:
+    """SPY volume vs the prior 20 completed sessions.
+
+    During regular hours on today's session, a daily bar dated on that
+    session is left out. After the close, and for any earlier session, that
+    session's bar is the one scored.
+    """
+    clock = _as_et(when) if when is not None else now_et()
+    session = (session_date_et or today_et_str(clock))[:10]
+    if _volume_session_is_partial(clock, session):
+        bars = _fetch_recent_bars(
+            conn, SPY_BENCHMARK, limit=VOLUME_WINDOW + 1, before=session
+        )
+    else:
+        bars = _fetch_recent_bars(
+            conn, SPY_BENCHMARK, limit=VOLUME_WINDOW + 1, on_or_before=session
+        )
     if len(bars) < 2:
         return None
     volumes = [b["volume"] for b in bars]
@@ -890,7 +943,9 @@ def evaluate_market_activity(
     vwap = vwap_reading(when=dt, session_date=session_date)
     factor_scores: dict[str, float | None] = {
         "market_direction": score_market_direction(index_changes),
-        "market_volume": score_market_volume(conn),
+        "market_volume": score_market_volume(
+            conn, when=dt, session_date_et=session_date
+        ),
         "market_breadth": None if breadth is None else float(breadth["score"]),
         "volatility": score_volatility_component(latest_vix(conn)),
         "momentum": score_index_momentum(conn),
