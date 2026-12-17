@@ -6,8 +6,15 @@ account_snapshot.json when it is present. A missing repo is a warning.
 An unchanged HEAD and snapshot file are not written into SQLite again.
 A locked database during that load skips the tick and retries the next one.
 
+During regular NYSE hours the same loop refreshes SPY, DIA, and QQQ from
+Finnhub at most once every 5 minutes (``--index-quote-interval``, default
+300, or ``INDEX_QUOTE_REFRESH_SEC``) before the paper tick. That write is
+what Market Activity reads. A missing key, a Finnhub error, or a locked
+database is logged and the tick still runs.
+
 A locked database (ingest still writing) logs one line and waits for the
-next tick. The tick rolls back first, so nothing from that attempt is kept.
+next tick. The tick rolls back first, so nothing from that paper attempt is
+kept. Index quotes that already committed stay.
 The 12:30 ET fill deadline and the 15:55 ET flatten run again on the next
 tick that can write. They read the clock and the bars; they are not flags
 consumed by a skipped tick.
@@ -23,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -34,6 +42,16 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from investment_agent.db import connect, init_db
 from investment_agent.execution.paper_runner import paper_status_payload, run_paper_tick
+from investment_agent.index_quote_refresh import (
+    IndexQuoteRefreshState,
+    redact_secrets,
+    refresh_regime_index_quotes,
+)
+
+# Pytest imports this loop. The refresh must not call Finnhub from those
+# tests. Set INDEX_QUOTE_REFRESH_IN_TESTS=1 to exercise the hook.
+_INDEX_QUOTE_REFRESH_IN_TESTS = "INDEX_QUOTE_REFRESH_IN_TESTS"
+_index_quote_state = IndexQuoteRefreshState()
 
 # Shared connect() waits 60s. This loop gives up after 10s so a long ingest
 # lock does not stall the 60s cadence for a full minute before the quiet skip.
@@ -82,6 +100,38 @@ def _rollback_quietly(conn: sqlite3.Connection) -> None:
         pass
 
 
+def _index_quote_refresh_enabled() -> bool:
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    return os.environ.get(_INDEX_QUOTE_REFRESH_IN_TESTS, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _refresh_index_quotes_quietly(
+    conn: sqlite3.Connection,
+    *,
+    interval_sec: float | None,
+) -> None:
+    """Quote refresh before the tick. Failures are logged and do not skip it."""
+    if not _index_quote_refresh_enabled():
+        return
+    try:
+        refresh_regime_index_quotes(
+            conn,
+            state=_index_quote_state,
+            interval_sec=interval_sec,
+        )
+    except Exception as exc:
+        print(
+            f"paper-worker: index quotes skipped ({redact_secrets(str(exc))})",
+            flush=True,
+        )
+
+
 def run_tick_or_skip(
     conn: sqlite3.Connection,
     *,
@@ -89,13 +139,18 @@ def run_tick_or_skip(
     starting_cash: float,
     force_complete: bool,
     use_minute_bars: bool,
+    index_quote_interval_sec: float | None = None,
 ) -> dict | None:
     """One paper tick. A locked database rolls back and returns None.
 
-    The failed tick commits nothing. The next call runs the same cycle,
-    including the 12:30 ET fill deadline and the 15:55 ET flatten.
+    Index quotes are refreshed first when the market is open and the 5-minute
+    interval has elapsed. That refresh commits on its own, so a later locked
+    tick does not drop the quotes. The failed tick commits nothing else. The
+    next call runs the same cycle, including the 12:30 ET fill deadline and
+    the 15:55 ET flatten.
     """
     try:
+        _refresh_index_quotes_quietly(conn, interval_sec=index_quote_interval_sec)
         _pull_ia_results_quietly(conn)
         result = run_paper_tick(
             conn,
@@ -148,10 +203,13 @@ def run_paper_worker_loop(
     json_out: bool,
     sleep: Callable[[float], None] = time.sleep,
     max_cycles: int | None = None,
+    index_quote_interval_sec: float | None = None,
 ) -> None:
     """Run ticks until --once, or forever when --loop is set.
 
     ``max_cycles`` stops a test early. The LaunchAgent leaves it unset.
+    ``index_quote_interval_sec`` is the SPY/DIA/QQQ refresh spacing. None
+    uses ``INDEX_QUOTE_REFRESH_SEC`` or 300.
     """
     cycles = 0
     while True:
@@ -161,6 +219,7 @@ def run_paper_worker_loop(
             starting_cash=starting_cash,
             force_complete=force_complete,
             use_minute_bars=use_minute_bars,
+            index_quote_interval_sec=index_quote_interval_sec,
         )
         if result is not None:
             _print_tick(result, json_out=json_out)
@@ -177,6 +236,15 @@ def main() -> int:
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--loop", action="store_true")
     parser.add_argument("--interval", type=int, default=60)
+    parser.add_argument(
+        "--index-quote-interval",
+        type=int,
+        default=None,
+        help=(
+            "Seconds between SPY/DIA/QQQ Finnhub refreshes during regular "
+            "NYSE hours (default 300, or INDEX_QUOTE_REFRESH_SEC)"
+        ),
+    )
     parser.add_argument("--db", type=Path, default=None)
     parser.add_argument("--date", type=str, default=None, help="ET session date YYYY-MM-DD")
     parser.add_argument(
@@ -232,6 +300,7 @@ def main() -> int:
             force_complete=args.force_complete,
             use_minute_bars=args.use_1m,
             json_out=args.json,
+            index_quote_interval_sec=args.index_quote_interval,
         )
     finally:
         conn.close()
