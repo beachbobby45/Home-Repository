@@ -26,6 +26,7 @@ from investment_agent.db import (
     init_db,
     insert_macro,
     insert_ohlcv_rows,
+    insert_quote,
     insert_regime_snapshot,
 )
 from investment_agent.market_activity import (
@@ -45,6 +46,7 @@ from investment_agent.market_activity import (
     format_shadow_report,
     full_components_enabled,
     list_recent_evaluations,
+    _resolve_index_quotes,
     market_reading_label,
     save_market_activity_evaluation,
     score_market_direction,
@@ -956,5 +958,348 @@ def test_prior_day_spy_volume_uses_that_completed_bar():
         assert evaluated["session_date_et"] == _VOLUME_PRIOR.isoformat()
         assert evaluated["components"]["market_volume"] == expected
         assert evaluated["score"] == 54
+    finally:
+        conn.close()
+
+
+# 2026-12-17 14:27 ET is the live session that stayed pinned to the 09:46 snapshot.
+_LIVE_TODAY = datetime(2026, 12, 17, 14, 27, tzinfo=ET)
+_LIVE_SESSION = "2026-12-17"
+_REPLAY_SESSION = "2026-08-03"
+_REPLAY_WHEN = datetime(2026, 8, 3, 14, 27, tzinfo=ET)
+
+
+def _index_price(change_pct: float, open_px: float = 100.0) -> float:
+    return open_px * (1.0 + change_pct / 100.0)
+
+
+def _seed_index_slot(
+    conn: sqlite3.Connection,
+    *,
+    session: str,
+    slot: str,
+    prices: dict[str, float],
+    captured_at: str,
+    open_px: float = 100.0,
+) -> None:
+    for sym, price in prices.items():
+        upsert_quote_snapshot(
+            conn,
+            session_date_et=session,
+            slot=slot,
+            ticker=sym,
+            captured_at=captured_at,
+            price=price,
+            open_px=open_px,
+            prev_close=open_px,
+        )
+
+
+def _seed_index_quote(
+    conn: sqlite3.Connection,
+    ticker: str,
+    *,
+    price: float,
+    captured_at: str,
+    open_px: float = 100.0,
+) -> None:
+    insert_quote(
+        conn,
+        {
+            "ticker": ticker,
+            "captured_at": captured_at,
+            "price": price,
+            "open": open_px,
+            "high": price,
+            "low": price,
+            "prev_close": open_px,
+            "source": "test",
+        },
+    )
+
+
+def _seed_regime_quotes(
+    conn: sqlite3.Connection,
+    prices: dict[str, float],
+    captured_at: str | dict[str, str],
+    *,
+    open_px: float = 100.0,
+) -> None:
+    for sym, price in prices.items():
+        stamp = captured_at[sym] if isinstance(captured_at, dict) else captured_at
+        _seed_index_quote(
+            conn, sym, price=price, captured_at=stamp, open_px=open_px
+        )
+
+
+def test_live_session_fresher_quotes_override_plus_15m():
+    """After 09:45, a newer same-day quotes row replaces the frozen snapshot."""
+    conn = _conn()
+    try:
+        frozen = {
+            "SPY": _index_price(0.765),
+            "DIA": _index_price(0.427),
+            "QQQ": _index_price(1.019),
+        }
+        live_px = {
+            "SPY": _index_price(1.5),
+            "DIA": _index_price(0.9),
+            "QQQ": _index_price(1.8),
+        }
+        _seed_index_slot(
+            conn,
+            session=_LIVE_SESSION,
+            slot="plus_15m",
+            prices=frozen,
+            captured_at="2026-12-17T14:46:00+00:00",
+        )
+        _seed_regime_quotes(conn, live_px, "2026-12-17T19:00:00+00:00")
+        conn.commit()
+        with patch("investment_agent.market_activity.now_et", return_value=_LIVE_TODAY):
+            quotes, slot = _resolve_index_quotes(
+                conn, session_date_et=_LIVE_SESSION, when=_LIVE_TODAY
+            )
+            result = evaluate_market_activity(conn, when=_LIVE_TODAY, persist=False)
+        assert slot is None
+        assert quotes["SPY"]["price"] == live_px["SPY"]
+        assert quotes["DIA"]["price"] == live_px["DIA"]
+        assert quotes["QQQ"]["price"] == live_px["QQQ"]
+        assert result["snapshot_slot"] is None
+        assert result["index_changes"]["SPY"] == 1.5
+        assert result["index_changes"]["DIA"] == 0.9
+        assert result["index_changes"]["QQQ"] == 1.8
+        assert result["authoritative"] is True
+        assert "SPY +0.77%" not in (result["summary"] or "")
+        assert "SPY +1.50%" in (result["summary"] or "")
+    finally:
+        conn.close()
+
+
+def test_live_session_keeps_snapshot_when_quotes_are_older_missing_or_prior_day():
+    conn = _conn()
+    try:
+        frozen = {
+            "SPY": _index_price(0.765),
+            "DIA": _index_price(0.427),
+            "QQQ": _index_price(1.019),
+        }
+        _seed_index_slot(
+            conn,
+            session=_LIVE_SESSION,
+            slot="plus_15m",
+            prices=frozen,
+            captured_at="2026-12-17T14:46:00+00:00",
+        )
+        # 09:32 ET, before the snapshot, plus a prior-evening UTC stamp whose
+        # calendar date is already the 17th.
+        _seed_regime_quotes(
+            conn,
+            {"SPY": 110.0, "DIA": 110.0, "QQQ": 110.0},
+            "2026-12-17T14:32:00+00:00",
+        )
+        _seed_regime_quotes(
+            conn,
+            {"SPY": 120.0, "DIA": 120.0, "QQQ": 120.0},
+            "2026-12-17T03:30:00+00:00",
+        )
+        conn.commit()
+        with patch("investment_agent.market_activity.now_et", return_value=_LIVE_TODAY):
+            quotes, slot = _resolve_index_quotes(
+                conn, session_date_et=_LIVE_SESSION, when=_LIVE_TODAY
+            )
+        assert slot == "plus_15m"
+        assert quotes["SPY"]["price"] == frozen["SPY"]
+        assert quotes["DIA"]["price"] == frozen["DIA"]
+        assert quotes["QQQ"]["price"] == frozen["QQQ"]
+
+        _seed_regime_quotes(
+            conn,
+            {"SPY": 130.0, "QQQ": 130.0},
+            "2026-12-17T19:05:00+00:00",
+        )
+        conn.commit()
+        with patch("investment_agent.market_activity.now_et", return_value=_LIVE_TODAY):
+            missing, missing_slot = _resolve_index_quotes(
+                conn, session_date_et=_LIVE_SESSION, when=_LIVE_TODAY
+            )
+        assert missing_slot == "plus_15m"
+        assert missing["DIA"]["price"] == frozen["DIA"]
+    finally:
+        conn.close()
+
+
+def test_prior_day_utc_stamp_is_not_a_same_day_live_quote():
+    """A UTC date of today can still be yesterday evening in New York."""
+    conn = _conn()
+    try:
+        _seed_regime_quotes(
+            conn,
+            {"SPY": 111.0, "DIA": 111.0, "QQQ": 111.0},
+            "2026-12-17T03:30:00+00:00",
+        )
+        conn.commit()
+        with patch("investment_agent.market_activity.now_et", return_value=_LIVE_TODAY):
+            quotes, slot = _resolve_index_quotes(
+                conn, session_date_et=_LIVE_SESSION, when=_LIVE_TODAY
+            )
+        assert slot is None
+        assert quotes == {}
+    finally:
+        conn.close()
+
+
+def test_mixed_timezone_strings_use_the_later_eastern_instant():
+    """String order picks 14:46Z; Eastern time picks the 11:00 ET print."""
+    conn = _conn()
+    try:
+        snapshot_px = {
+            "SPY": _index_price(0.4),
+            "DIA": _index_price(0.2),
+            "QQQ": _index_price(0.3),
+        }
+        stale_string_max = {
+            "SPY": _index_price(0.5),
+            "DIA": _index_price(0.5),
+            "QQQ": _index_price(0.5),
+        }
+        fresh = {
+            "SPY": _index_price(1.25),
+            "DIA": _index_price(0.8),
+            "QQQ": _index_price(1.7),
+        }
+        _seed_index_slot(
+            conn,
+            session=_LIVE_SESSION,
+            slot="plus_15m",
+            prices=snapshot_px,
+            captured_at="2026-12-17T09:46:00-05:00",
+        )
+        # 09:40 ET stored as UTC. Lexicographic max beats both the ET snapshot
+        # and the later ET quote below, and it is not newer than the snapshot.
+        _seed_regime_quotes(conn, stale_string_max, "2026-12-17T14:40:00+00:00")
+        _seed_regime_quotes(
+            conn,
+            fresh,
+            {
+                "SPY": "2026-12-17T11:00:00-05:00",
+                "DIA": "2026-12-17T16:00:00Z",
+                "QQQ": "2026-12-17T16:05:00+00:00",
+            },
+        )
+        conn.commit()
+        with patch("investment_agent.market_activity.now_et", return_value=_LIVE_TODAY):
+            quotes, slot = _resolve_index_quotes(
+                conn, session_date_et=_LIVE_SESSION, when=_LIVE_TODAY
+            )
+        assert slot is None
+        assert quotes["SPY"]["price"] == fresh["SPY"]
+        assert quotes["DIA"]["price"] == fresh["DIA"]
+        assert quotes["QQQ"]["price"] == fresh["QQQ"]
+        assert quotes["DIA"]["captured_at"] == "2026-12-17T16:00:00Z"
+    finally:
+        conn.close()
+
+
+def test_quotes_after_the_evaluation_clock_do_not_override():
+    conn = _conn()
+    try:
+        snapshot_px = {"SPY": 100.4, "DIA": 100.2, "QQQ": 100.3}
+        _seed_index_slot(
+            conn,
+            session=_LIVE_SESSION,
+            slot="plus_15m",
+            prices=snapshot_px,
+            captured_at="2026-12-17T14:46:00+00:00",
+        )
+        as_of = datetime(2026, 12, 17, 10, 15, tzinfo=ET)
+        _seed_regime_quotes(
+            conn,
+            {"SPY": 103.0, "DIA": 103.0, "QQQ": 103.0},
+            "2026-12-17T16:30:00+00:00",
+        )
+        conn.commit()
+        with patch("investment_agent.market_activity.now_et", return_value=as_of):
+            quotes, slot = _resolve_index_quotes(
+                conn, session_date_et=_LIVE_SESSION, when=as_of
+            )
+        assert slot == "plus_15m"
+        assert quotes["SPY"]["price"] == snapshot_px["SPY"]
+    finally:
+        conn.close()
+
+
+def test_historical_replay_keeps_quote_snapshots():
+    conn = _conn()
+    try:
+        snapshot_px = {"SPY": 100.4, "DIA": 100.2, "QQQ": 100.3}
+        _seed_index_slot(
+            conn,
+            session=_REPLAY_SESSION,
+            slot="plus_15m",
+            prices=snapshot_px,
+            captured_at="2026-08-03T13:46:00+00:00",
+        )
+        _seed_regime_quotes(
+            conn,
+            {"SPY": 120.0, "DIA": 120.0, "QQQ": 120.0},
+            "2026-12-17T19:00:00+00:00",
+        )
+        conn.commit()
+        with patch("investment_agent.market_activity.now_et", return_value=_LIVE_TODAY):
+            quotes, slot = _resolve_index_quotes(
+                conn, session_date_et=_REPLAY_SESSION, when=_REPLAY_WHEN
+            )
+            result = evaluate_market_activity(conn, when=_REPLAY_WHEN, persist=False)
+        assert slot == "plus_15m"
+        assert quotes["SPY"]["price"] == snapshot_px["SPY"]
+        assert result["session_date_et"] == _REPLAY_SESSION
+        assert result["snapshot_slot"] == "plus_15m"
+        assert result["index_changes"]["SPY"] == 0.4
+        assert result["index_changes"]["DIA"] == 0.2
+        assert result["index_changes"]["QQQ"] == 0.3
+    finally:
+        conn.close()
+
+
+def test_weekend_keeps_the_quotes_fallback_when_today_has_no_snapshot():
+    """A closed Saturday is not a live session, so Friday's last print remains."""
+    conn = _conn()
+    try:
+        saturday = datetime(2026, 12, 19, 11, 0, tzinfo=ET)
+        _seed_regime_quotes(
+            conn,
+            {"SPY": 105.0, "DIA": 104.0, "QQQ": 106.0},
+            "2026-12-18T20:00:00+00:00",
+        )
+        conn.commit()
+        with patch("investment_agent.market_activity.now_et", return_value=saturday):
+            quotes, slot = _resolve_index_quotes(
+                conn, session_date_et="2026-12-19", when=saturday
+            )
+        assert slot is None
+        assert quotes["SPY"]["price"] == 105.0
+        assert quotes["DIA"]["price"] == 104.0
+        assert quotes["QQQ"]["price"] == 106.0
+    finally:
+        conn.close()
+
+
+def test_historical_replay_without_snapshots_still_reads_quotes():
+    conn = _conn()
+    try:
+        _seed_regime_quotes(
+            conn,
+            {"SPY": 101.0, "DIA": 102.0, "QQQ": 103.0},
+            "2026-08-03T15:00:00+00:00",
+        )
+        conn.commit()
+        with patch("investment_agent.market_activity.now_et", return_value=_LIVE_TODAY):
+            quotes, slot = _resolve_index_quotes(
+                conn, session_date_et=_REPLAY_SESSION, when=_REPLAY_WHEN
+            )
+        assert slot is None
+        assert quotes["SPY"]["price"] == 101.0
+        assert quotes["DIA"]["price"] == 102.0
+        assert quotes["QQQ"]["price"] == 103.0
     finally:
         conn.close()

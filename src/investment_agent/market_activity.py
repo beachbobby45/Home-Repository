@@ -383,13 +383,56 @@ def _snapshot_slot_order(preferred: str | None) -> list[str]:
     return list(reversed(SNAPSHOT_SLOTS))
 
 
-def _resolve_index_quotes(
+def _live_trading_session(session_date_et: str) -> bool:
+    """True when the evaluation date is today's NYSE session.
+
+    A past date is a replay. A weekend or holiday keeps the snapshot path
+    even when the calendar date is today, so a closed day still falls
+    through to stored quotes when that day has no snapshot.
+    """
+    session = (session_date_et or "")[:10]
+    if session != now_et().date().isoformat():
+        return False
+    try:
+        day = date.fromisoformat(session)
+    except ValueError:
+        return False
+    return is_trading_day(day)
+
+
+def _authoritative_read(snapshot_slot: str | None, when: datetime) -> bool:
+    """True once the 9:45 ET read exists, including a later live-quote override.
+
+    ``plus_15m`` is the authoritative snapshot. After that window the slot is
+    None when fresher ``quotes`` rows replace it. Comparing hour >= 9 and
+    minute >= 45 is false at 10:01, so the clock check is "at or after 9:45".
+    """
+    if snapshot_slot == "plus_15m":
+        return True
+    if snapshot_slot is not None:
+        return False
+    t = when.time()
+    return t.hour > 9 or (t.hour == 9 and t.minute >= 45)
+
+
+def _quote_payload(row: sqlite3.Row) -> dict:
+    return {
+        "price": float(row["price"]),
+        "open": float(row["open"]) if row["open"] is not None else None,
+        "high": float(row["high"]) if row["high"] is not None else None,
+        "low": float(row["low"]) if row["low"] is not None else None,
+        "prev_close": float(row["prev_close"]) if row["prev_close"] is not None else None,
+        "captured_at": row["captured_at"],
+    }
+
+
+def _complete_index_snapshot(
     conn: sqlite3.Connection,
     *,
     session_date_et: str,
     when: datetime,
 ) -> tuple[dict[str, dict], str | None]:
-    """Return index quote rows and the snapshot slot used (if any)."""
+    """Best snapshot slot that has every regime symbol, or ({}, None)."""
     preferred = _preferred_snapshot_slot(when)
     snaps = get_snapshots_for_tickers(
         conn, list(REGIME_SYMBOLS), session_date_et=session_date_et
@@ -402,7 +445,17 @@ def _resolve_index_quotes(
                 quotes[sym] = row
         if len(quotes) == len(REGIME_SYMBOLS):
             return quotes, slot
+    return {}, None
 
+
+def _latest_index_quotes_by_captured_at(
+    conn: sqlite3.Connection,
+) -> dict[str, dict]:
+    """Latest ``quotes`` row per regime symbol, using the stored string order.
+
+    Historical replays keep this path. ``MAX(captured_at)`` is lexicographic,
+    which matches rows written as UTC ISO strings with the same offset.
+    """
     placeholders = ",".join("?" for _ in REGIME_SYMBOLS)
     rows = conn.execute(
         f"""
@@ -417,19 +470,104 @@ def _resolve_index_quotes(
         """,
         list(REGIME_SYMBOLS),
     ).fetchall()
-    live = {
-        row["ticker"]: {
-            "price": float(row["price"]),
-            "open": float(row["open"]) if row["open"] is not None else None,
-            "high": float(row["high"]) if row["high"] is not None else None,
-            "low": float(row["low"]) if row["low"] is not None else None,
-            "prev_close": float(row["prev_close"]) if row["prev_close"] is not None else None,
-            "captured_at": row["captured_at"],
-        }
-        for row in rows
-    }
-    if len(live) == len(REGIME_SYMBOLS):
+    return {row["ticker"]: _quote_payload(row) for row in rows}
+
+
+def _latest_same_day_index_quotes(
+    conn: sqlite3.Connection,
+    *,
+    session_date_et: str,
+    when: datetime,
+) -> dict[str, dict]:
+    """Latest same-day regime quotes, compared as Eastern instants.
+
+    ``quotes.captured_at`` is UTC ISO from Finnhub refresh (``+00:00`` or
+    ``Z``). ``quote_snapshots.captured_at`` copies that value, or an Eastern
+    offset when the snapshot is stored without a quote timestamp. A string
+    max treats ``2026-12-17T14:46:00+00:00`` (09:46 ET) as later than
+    ``2026-12-17T10:30:00-05:00`` (10:30 ET). Parsing both to Eastern Time
+    avoids that, and it rejects a UTC stamp whose calendar date is today
+    but whose Eastern date is still yesterday.
+    """
+    session = (session_date_et or "")[:10]
+    as_of = _as_et(when)
+    placeholders = ",".join("?" for _ in REGIME_SYMBOLS)
+    rows = conn.execute(
+        f"""
+        SELECT id, ticker, price, open, high, low, prev_close, captured_at
+        FROM quotes
+        WHERE ticker IN ({placeholders})
+        """,
+        list(REGIME_SYMBOLS),
+    ).fetchall()
+    best: dict[str, tuple[datetime, int, dict]] = {}
+    for row in rows:
+        ticker = str(row["ticker"]).upper()
+        if ticker not in REGIME_SYMBOLS or not row["price"]:
+            continue
+        captured = _parse_et(row["captured_at"])
+        if captured is None or captured.date().isoformat() != session or captured > as_of:
+            continue
+        row_id = int(row["id"] or 0)
+        current = best.get(ticker)
+        if (
+            current is None
+            or captured > current[0]
+            or (captured == current[0] and row_id >= current[1])
+        ):
+            best[ticker] = (captured, row_id, _quote_payload(row))
+    return {ticker: item[2] for ticker, item in best.items()}
+
+
+def _live_quotes_are_newer(live: dict[str, dict], snapshot: dict[str, dict]) -> bool:
+    """True when every regime symbol has a live print strictly after its snapshot.
+
+    No snapshot means a complete same-day set is the fresher source. A snapshot
+    time that cannot be parsed is not treated as older.
+    """
+    if len(live) != len(REGIME_SYMBOLS):
+        return False
+    if not snapshot:
+        return True
+    for sym in REGIME_SYMBOLS:
+        live_at = _parse_et((live.get(sym) or {}).get("captured_at"))
+        snap = snapshot.get(sym)
+        if live_at is None or not snap:
+            return False
+        snap_at = _parse_et(snap.get("captured_at"))
+        if snap_at is None or live_at <= snap_at:
+            return False
+    return True
+
+
+def _resolve_index_quotes(
+    conn: sqlite3.Connection,
+    *,
+    session_date_et: str,
+    when: datetime,
+) -> tuple[dict[str, dict], str | None]:
+    """Return index quote rows and the snapshot slot used (if any).
+
+    On today's NYSE session, same-day ``quotes`` rows replace the best
+    snapshot when they are newer. A past session, weekend, or holiday keeps
+    the snapshot, then the unfiltered ``quotes`` fallback, so a replay does
+    not follow later refreshes.
+    """
+    snapshot_quotes, slot = _complete_index_snapshot(
+        conn, session_date_et=session_date_et, when=when
+    )
+    if not _live_trading_session(session_date_et):
+        if slot is not None:
+            return snapshot_quotes, slot
+        return _latest_index_quotes_by_captured_at(conn), None
+
+    live = _latest_same_day_index_quotes(
+        conn, session_date_et=session_date_et, when=when
+    )
+    if _live_quotes_are_newer(live, snapshot_quotes if slot is not None else {}):
         return live, None
+    if slot is not None:
+        return snapshot_quotes, slot
     return live, None
 
 
@@ -1064,9 +1202,7 @@ def evaluate_market_activity(
         "exit_alert": exit_alert,
         "flip_reason": flip_reason,
         "summary": summary,
-        "authoritative": snapshot_slot == "plus_15m" or (
-            snapshot_slot is None and dt.time().hour >= 9 and dt.minute >= 45
-        ),
+        "authoritative": _authoritative_read(snapshot_slot, dt),
         "produce_active": day_gate_mode == DAY_GATE_PRODUCE,
     }
 
