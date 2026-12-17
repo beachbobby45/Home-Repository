@@ -2,6 +2,15 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.41 — 5-minute index quotes
+
+- After 0.9.40, today's Market Activity read uses same-day `quotes` for SPY, DIA, and QQQ when they are strictly newer than the morning `plus_15m` snapshot. Those rows were still written only by hourly `trade_refresh` (`scripts/run_refresh_live.py`) after 10:00 ET, so the paper worker and the dashboard could lag the indexes by up to an hour.
+- `com.investment-agent.paper-worker` already loops every 60 seconds. During regular NYSE hours (09:30–16:00 ET on a trading day, including the holiday calendar `is_trading_day` uses) that loop now pulls Finnhub quotes for `REGIME_SYMBOLS` (`SPY`, `DIA`, `QQQ`) at most once every 5 minutes, before the tick's Market Activity evaluation. The spacing is `--index-quote-interval` (default 300) or `INDEX_QUOTE_REFRESH_SEC`. The plist does not change. Restart the worker after updating so the running process picks this up: `launchctl kickstart -k "gui/$(id -u)/com.investment-agent.paper-worker"`.
+- Each stored row has `price`, `open`, `high`, `low`, `prev_close`, and a UTC `captured_at`, the same shape `refresh_live_quotes` writes and `_resolve_index_quotes` reads. When all three symbols store, the tick also records one `market_activity_evaluations` row. `/api/trading-day/market-activity` and the Trade tab recompute the live score from `quotes` (`persist=False`). The Today panel and `recent_evaluations` read the stored row, so that history stays on the same 5-minute cadence. The flip rule is still two consecutive recorded reads below 45; those reads now arrive with this refresh instead of only the hourly job. A missing `FINNHUB_API_KEY`, a Finnhub timeout, rate limit, or other quote error, or `database is locked` is one log line. The key is not printed. The paper tick still runs.
+- Outside 09:30–16:00 ET, on weekends, and on NYSE holidays the refresh does not call Finnhub.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1. `QUOTE_MAX_AGE` stays 15 minutes.
+
 ## 0.9.40 — Live index quotes
 
 - On 2026-12-17, Market Activity index direction updated from 09:32 ET through the 09:46 ET `plus_15m` snapshot (`SPY +0.765%`, `DIA +0.427%`, `QQQ +1.019%`, score 48). From 10:01 ET through 14:27 ET every evaluation, and the live `/api/trading-day/market-activity` read, returned those same three percents. Hourly `trade_refresh` (`run_refresh_live.py`) was writing newer Finnhub rows into `quotes`, and the indexes had moved higher. The dashboard and `paper_worker` both call `evaluate_market_activity`, so the paper worker kept the frozen 48 through the 12:30 ET deadline.
