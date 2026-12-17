@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -48,6 +48,7 @@ from investment_agent.market_activity import (
     market_reading_label,
     save_market_activity_evaluation,
     score_market_direction,
+    score_market_volume,
     shadow_compare,
     spy_20d_return_pct,
     vwap_reading,
@@ -792,3 +793,168 @@ def test_shadow_compare_reports_a_verdict_change_and_missing_history():
     assert "not on disk" in proc.stdout
     assert "60 days" in proc.stdout
     assert not missing.exists()
+
+
+# 2026-12-17 is a Thursday. Morning ingest has already written a partial SPY
+# bar by 10:06 ET; that volume is not refreshed until after the close.
+_VOLUME_TODAY = date(2026, 12, 17)
+_VOLUME_PRIOR = date(2026, 12, 16)
+_VOLUME_FULL = 80_000_000
+_VOLUME_PARTIAL = 4_000_000  # 5% of a full session
+_VOLUME_HEAVY = 120_000_000
+_VOLUME_INTRADAY = datetime(2026, 12, 17, 10, 6, tzinfo=ET)
+_VOLUME_PREOPEN = datetime(2026, 12, 17, 8, 0, tzinfo=ET)
+_VOLUME_CLOSE = datetime(2026, 12, 17, 16, 0, tzinfo=ET)
+_VOLUME_AFTER = datetime(2026, 12, 17, 16, 30, tzinfo=ET)
+_VOLUME_PRIOR_MORNING = datetime(2026, 12, 16, 10, 6, tzinfo=ET)
+
+
+def _volume_ratio_score(latest: int, average: int) -> float:
+    return max(0.0, min(100.0, 50.0 + (latest / average - 1.0) * 35.0))
+
+
+def _seed_spy_volume(conn: sqlite3.Connection, volumes_by_date: dict[str, int]) -> None:
+    rows = []
+    for day, volume in sorted(volumes_by_date.items()):
+        rows.append(
+            {
+                "ticker": "SPY",
+                "date": day,
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.0,
+                "volume": volume,
+                "source": "test",
+            }
+        )
+    insert_ohlcv_rows(conn, rows)
+
+
+def _completed_volume_days(end: date, count: int, volume: int) -> dict[str, int]:
+    return {
+        (end - timedelta(days=count - 1 - i)).isoformat(): volume for i in range(count)
+    }
+
+
+def _patch_volume_clock(when: datetime):
+    """Hold the other gate inputs still so only SPY volume can move the score."""
+    stack = ExitStack()
+    stack.enter_context(
+        patch("investment_agent.market_activity.now_et", return_value=when)
+    )
+    stack.enter_context(
+        patch.dict(os.environ, {"MARKET_ACTIVITY_FULL_COMPONENTS": "0"})
+    )
+    for name in (
+        "score_market_direction",
+        "score_volatility_component",
+        "score_index_momentum",
+        "score_sector_participation",
+        "score_news_catalysts",
+    ):
+        stack.enter_context(
+            patch(f"investment_agent.market_activity.{name}", return_value=50.0)
+        )
+    return stack
+
+
+def test_intraday_partial_spy_volume_uses_last_completed_day():
+    """A 10:06 ET partial bar at 5% of average must not score ~16.6."""
+    partial_score = _volume_ratio_score(_VOLUME_PARTIAL, _VOLUME_FULL)
+    assert partial_score < 20.0
+    assert abs(partial_score - 16.6) < 1.0
+
+    completed = _completed_volume_days(_VOLUME_PRIOR, 21, _VOLUME_FULL)
+    with_today = dict(completed)
+    with_today[_VOLUME_TODAY.isoformat()] = _VOLUME_PARTIAL
+
+    conn_partial = _conn()
+    conn_missing = _conn()
+    try:
+        _seed_spy_volume(conn_partial, with_today)
+        _seed_spy_volume(conn_missing, completed)
+        with _patch_volume_clock(_VOLUME_INTRADAY):
+            direct = score_market_volume(
+                conn_partial,
+                when=_VOLUME_INTRADAY,
+                session_date_et=_VOLUME_TODAY.isoformat(),
+            )
+            missing = score_market_volume(
+                conn_missing,
+                when=_VOLUME_INTRADAY,
+                session_date_et=_VOLUME_TODAY.isoformat(),
+            )
+            preopen = score_market_volume(
+                conn_partial,
+                when=_VOLUME_PREOPEN,
+                session_date_et=_VOLUME_TODAY.isoformat(),
+            )
+            evaluated = evaluate_market_activity(
+                conn_partial, when=_VOLUME_INTRADAY, persist=False
+            )
+            evaluated_missing = evaluate_market_activity(
+                conn_missing, when=_VOLUME_INTRADAY, persist=False
+            )
+        assert direct == 50.0
+        assert missing == 50.0
+        assert preopen == 50.0
+        assert direct != partial_score
+        assert evaluated["components"]["market_volume"] == 50.0
+        assert evaluated_missing["components"]["market_volume"] == 50.0
+        assert evaluated["score"] == evaluated_missing["score"] == 50
+        assert evaluated["score"] > partial_score
+    finally:
+        conn_partial.close()
+        conn_missing.close()
+
+
+def test_after_close_spy_volume_uses_todays_completed_bar():
+    volumes = _completed_volume_days(_VOLUME_PRIOR, 21, _VOLUME_FULL)
+    volumes[_VOLUME_TODAY.isoformat()] = _VOLUME_HEAVY
+    expected = _volume_ratio_score(_VOLUME_HEAVY, _VOLUME_FULL)
+    assert expected == 67.5
+
+    conn = _conn()
+    try:
+        _seed_spy_volume(conn, volumes)
+        for when in (_VOLUME_CLOSE, _VOLUME_AFTER):
+            with _patch_volume_clock(when):
+                direct = score_market_volume(
+                    conn, when=when, session_date_et=_VOLUME_TODAY.isoformat()
+                )
+                evaluated = evaluate_market_activity(conn, when=when, persist=False)
+            assert direct == expected
+            assert evaluated["components"]["market_volume"] == expected
+            assert evaluated["score"] == 54
+    finally:
+        conn.close()
+
+
+def test_prior_day_spy_volume_uses_that_completed_bar():
+    volumes = _completed_volume_days(_VOLUME_PRIOR, 21, _VOLUME_FULL)
+    volumes[_VOLUME_PRIOR.isoformat()] = _VOLUME_HEAVY
+    volumes[_VOLUME_TODAY.isoformat()] = _VOLUME_PARTIAL
+    expected = _volume_ratio_score(_VOLUME_HEAVY, _VOLUME_FULL)
+    assert expected == 67.5
+
+    conn = _conn()
+    try:
+        _seed_spy_volume(conn, volumes)
+        # Wall clock is the next morning, while a partial bar for today exists.
+        # The replay is 10:06 ET on the prior session and must keep that bar.
+        with _patch_volume_clock(_VOLUME_INTRADAY):
+            direct = score_market_volume(
+                conn,
+                when=_VOLUME_PRIOR_MORNING,
+                session_date_et=_VOLUME_PRIOR.isoformat(),
+            )
+            evaluated = evaluate_market_activity(
+                conn, when=_VOLUME_PRIOR_MORNING, persist=False
+            )
+        assert direct == expected
+        assert evaluated["session_date_et"] == _VOLUME_PRIOR.isoformat()
+        assert evaluated["components"]["market_volume"] == expected
+        assert evaluated["score"] == 54
+    finally:
+        conn.close()

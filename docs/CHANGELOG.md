@@ -2,6 +2,13 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.39 — Completed-day volume
+
+- On 2026-12-17 at 10:06 AM ET, SPY was +0.77%, DIA +0.43%, and QQQ +1.02% (market direction 68.4), but Market Activity volume scored 16.6. Morning ingest at 6:30 AM PT (9:30 AM ET) writes yfinance's current daily bar into `ohlcv_daily` once. Live quote refresh does not update that volume, and the row has no timestamp. The next write is the 4:30 PM PT after-close job. `score_market_volume` divided that partial morning bar by the prior 20 full sessions, and the volume weight pulled the gate from about 48 down to 40.
+- Before 16:00 ET on today's NYSE session, a SPY daily bar dated on that session is left out. Volume is the last completed session divided by the 20 completed sessions before it. At or after 16:00 ET, on a weekend or NYSE holiday, and on any session before today's calendar date, the bar for that session is scored as a full day. Elapsed-minute scaling is not used, because the stored volume is one morning snapshot rather than a live intraday total.
+
+Strategy thresholds are unchanged: Opportunity floor 65, Market Activity produce 50 / preserve 60 and SPY 20-day return above 0 / flip 45, confirmation 70/75, 1.50% / 0.75% exits, the $50 stop-risk cap, min reward-to-risk 1.5, max positions, 2%/5%/10% drawdown, the settled-cash guard, and the kill switch. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1. `QUOTE_MAX_AGE` stays 15 minutes.
+
 ## 0.9.38 — Quiet snapshot load
 
 - On 2026-12-14 and 2026-12-15, `paper-worker.err.log` recorded `account snapshot load failed (OperationalError)` with no timestamp and no exception text. Those ticks were the same ones that logged `paper-worker: DB busy (ingest?), skipping this tick`, during morning ingest and the 4:30–4:55 PM PT after-close window. `account_snapshot.json` loaded cleanly once ingest finished. The worker still wrote that unchanged snapshot into SQLite every 60 seconds.
