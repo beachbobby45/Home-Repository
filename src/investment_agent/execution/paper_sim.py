@@ -692,11 +692,13 @@ def _simulate_honest_round_trip(
 ) -> dict[str, Any]:
     mode = resolve_fill_mode(fill_mode)
     label = _window_label(entry_type)
+    opened_through = False
 
     def _tag(row: dict[str, Any]) -> dict[str, Any]:
         row["rules"] = RULES_HONEST
         row["entry_type"] = entry_type
         row["slippage_bps"] = slippage_bps
+        row["skipped_falling_knife"] = opened_through
         return row
 
     if not day_bars:
@@ -755,7 +757,6 @@ def _simulate_honest_round_trip(
 
     fill_bar = None
     fill_ts = None
-    opened_through = False
     for bar in bars:
         t = _bar_time_et(bar)
         if t is None:

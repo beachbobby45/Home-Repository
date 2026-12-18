@@ -2,6 +2,13 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.45 — Review scoreboard
+
+- The Review tab opens with a three-card scoreboard for Gate Approved (`gate_approved`), All Signals (`all_signals`), and Green Breather (`e4_trend_shadow`). Each card shows the current dollar balance from the $15,000 start, net P&L, fills toward the 50-fill go-live bar, win rate, and worst drawdown. A book with no fills shows `—` for win rate and drawdown. Green Breather with no fills yet still renders at $15,000.
+- The Ops tab shows a Skipped falling knife pill when the latest paper session skipped a bar that opened at or below the limit buy. The hover text and the line under the pill say the pullback-from-above guard protected the $50 stop-risk cap by skipping that fill. Honest sim results now carry `skipped_falling_knife` for that display. Fill prices, scenarios, and whether a bar fills are unchanged.
+
+The profit target stays 1.50%, the stop stays 0.75%, the stop-risk cap stays $50, minimum reward-to-risk stays 1.5, max positions stay 2, and the 2% / 5% / 10% drawdown limits, PDT guard, and kill switch are unchanged. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1. E4 keeps its own 1.00% / 1.50% geometry and the same $50 stop-risk cap.
+
 ## 0.9.44 — MTF screener and E4 shadow
 
 - The overnight rank can now be checked on five timeframes at once: 5-minute (at least 4 of the last 5 sessions), 1-hour (at least 7 of the last 10), 1-day (at least 70% of the last 14), 1-month (at least 65% of the last 21, and the window range is at least 3%), and 3-month (at least 60% of the last 63, and the window range is at least 3%). A session swing is `(high - low) / low * 100`. The Stage 0 upper cap stays 5.0% on the 20-day average daily range, so a 6%–10% name does not outrank the 3%–5% band. The composite score is 45% consistency, 30% Stage 0 liquidity and price quality, and 25% rolling counterfactual edge. A name with no edge history scores a neutral 50 on that piece.

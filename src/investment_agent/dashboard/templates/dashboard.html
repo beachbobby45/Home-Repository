@@ -78,7 +78,9 @@
         <div class="today-verdict">
           <div class="verdict-badge" id="today-badge">—</div>
           <span class="gate-badge" id="today-gate-badge" hidden></span>
+          <span class="knife-pill" id="skipped-falling-knife" hidden title="The pullback-from-above guard protected the $50 stop-risk cap by skipping a fill that opened below the limit buy.">Skipped falling knife</span>
           <p class="today-reason" id="today-reason">Loading…</p>
+          <p class="brief knife-note" id="skipped-falling-knife-note" hidden></p>
         </div>
         <div class="today-ma" id="today-market"></div>
         <div class="table-wrap">
@@ -497,6 +499,16 @@
 
     <!-- ═══ REVIEW ═══ -->
     <div id="view-review" class="app-view">
+      <section class="view-section" id="review-scoreboard-section">
+        <header class="view-head">
+          <h2>Three-book scoreboard</h2>
+          <p class="brief">Gate Approved, All Signals, and Green Breather (E4). Each book starts at $15,000. Fills count toward the 50-fill go-live bar.</p>
+        </header>
+        <div class="review-scoreboard" id="review-scoreboard" aria-label="Three-book scoreboard">
+          <p class="brief">Loading scoreboard…</p>
+        </div>
+      </section>
+
       <section class="view-section">
         <header class="view-head"><h2>Daily &amp; weekly close</h2><p class="brief">Which ranked names would have hit the Growth Plan goal?</p></header>
         <div class="actions">
@@ -1577,6 +1589,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (view === "account") loadRobinhoodMirror();
       if (view === "screen") loadMtfScreen();
       if (view === "review") {
+        loadReviewScoreboard();
         loadMaAttribution();
         loadWatchlistSuggestions();
         loadE4Review();
@@ -2169,6 +2182,24 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
 
       syncStopProcessUi(!!paper?.kill_switch_active);
       renderE4Book(paper?.e4_trend_shadow);
+      if (paper && paper.skipped_falling_knife) {
+        renderFallingKnife(paper.skipped_falling_knife);
+      }
+    }
+
+    function renderFallingKnife(flag) {
+      const pill = document.getElementById("skipped-falling-knife");
+      const note = document.getElementById("skipped-falling-knife-note");
+      const on = !!(flag && flag.active);
+      if (pill) {
+        pill.hidden = !on;
+        if (on && flag.tooltip) pill.title = flag.tooltip;
+        if (on && flag.label) pill.textContent = flag.label;
+      }
+      if (note) {
+        note.hidden = !on;
+        note.textContent = on ? (flag.detail || flag.tooltip || "") : "";
+      }
     }
 
     function escText(value) {
@@ -2327,6 +2358,17 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         renderE4Book(report);
       } catch (_err) {
         /* paper status also renders this panel */
+      }
+    }
+
+    async function loadReviewScoreboard() {
+      const root = document.getElementById("review-scoreboard");
+      if (!root) return;
+      try {
+        const data = await api("/api/review/book-scoreboard");
+        root.innerHTML = data.html || "<p class='brief'>Scoreboard unavailable.</p>";
+      } catch (err) {
+        root.innerHTML = `<p class="brief">${escText(err.message || "Scoreboard unavailable")}</p>`;
       }
     }
 
@@ -2683,6 +2725,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       setFact("today-fills", `${have} of ${minimum} fills · toward ${target}`);
       const honest = document.getElementById("today-honest");
       if (honest) honest.textContent = data.honest?.line || "";
+      renderFallingKnife(data.skipped_falling_knife);
     }
 
     async function loadToday() {
@@ -4555,6 +4598,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         loadDailyClose(),
         loadLearning(),
         loadMaAttribution(),
+        loadReviewScoreboard(),
         loadWalkforward(),
         loadAlerts(),
         loadQueue(),
