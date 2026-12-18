@@ -17,8 +17,8 @@ from investment_agent.version import __version__, version_info
 def test_version_info():
     info = version_info()
     assert info["version"] == __version__
-    assert info["version"] == "0.9.44"
-    assert "mtf screener and e4 shadow" in info["release"].lower()
+    assert info["version"] == "0.9.45"
+    assert "review scoreboard" in info["release"].lower()
 
 
 def test_api_version_endpoint():
@@ -26,4 +26,4 @@ def test_api_version_endpoint():
     resp = client.get("/api/version")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version"] == "0.9.44"
+    assert data["version"] == "0.9.45"

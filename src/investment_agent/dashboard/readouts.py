@@ -12,8 +12,14 @@ import sqlite3
 from typing import Any
 
 from investment_agent.account import get_setting, set_setting
-from investment_agent.execution.go_live import assess_go_live
-from investment_agent.execution.paper_ledger import ACCOUNT_GATE
+from investment_agent.execution.go_live import MIN_FILLS, assess_go_live
+from investment_agent.execution.paper_ledger import (
+    ACCOUNT_ALL,
+    ACCOUNT_GATE,
+    PAPER_STARTING_CASH,
+    get_paper_balance,
+    list_session_logs,
+)
 from investment_agent.execution.paper_rescore import rescore_logged_fills
 from investment_agent.execution.random_control import get_random_control_summary
 from investment_agent.execution.scaling_policy import (
@@ -927,6 +933,325 @@ def market_activity_attribution(conn: sqlite3.Connection) -> dict[str, Any]:
             "score stored on the session. MA below 50 versus MA at or above 50."
         ),
     }
+
+
+FALLING_KNIFE_LABEL = "Skipped falling knife"
+FALLING_KNIFE_TOOLTIP = (
+    "The pullback-from-above guard protected the $50 stop-risk cap "
+    "by skipping a fill that opened below the limit buy."
+)
+_FALLING_KNIFE_DETAIL = "opened at or below the limit"
+REVIEW_FILL_BAR = MIN_FILLS
+_REVIEW_BOOKS = (
+    (ACCOUNT_GATE, "Gate Approved"),
+    (ACCOUNT_ALL, "All Signals"),
+    ("e4_trend_shadow", "Green Breather (E4)"),
+)
+
+
+def _esc(text: object) -> str:
+    return (
+        str(text)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _dollars(amount: float) -> str:
+    return f"${abs(float(amount)):,.2f}"
+
+
+def _signed_money(amount: float) -> str:
+    value = float(amount)
+    if value > 0:
+        return f"+{_dollars(value)}"
+    if value < 0:
+        return f"−{_dollars(value)}"
+    return _dollars(0.0)
+
+
+def _payload_dict(raw: object) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def session_skipped_falling_knife(row: dict[str, Any] | None) -> bool:
+    """True when a stored session skipped a bar that opened at or below the limit."""
+    if not row:
+        return False
+    flag = _payload_dict(row.get("payload_json")).get("skipped_falling_knife")
+    if flag is True or flag == 1:
+        return True
+    return _FALLING_KNIFE_DETAIL in str(row.get("detail") or "")
+
+
+def falling_knife_status(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Ops pill for the latest gate or all-signals session. Read-only."""
+    inactive = {
+        "active": False,
+        "label": FALLING_KNIFE_LABEL,
+        "tooltip": FALLING_KNIFE_TOOLTIP,
+        "detail": "",
+        "accounts": [],
+        "session_date_et": None,
+    }
+    rows: list[dict[str, Any]] = []
+    for name in (ACCOUNT_GATE, ACCOUNT_ALL):
+        found = list_session_logs(conn, account_name=name, limit=1)
+        if found:
+            rows.append(found[0])
+    if not rows:
+        return inactive
+    latest = max(str(row.get("session_date_et") or "")[:10] for row in rows)
+    hits = [
+        row
+        for row in rows
+        if str(row.get("session_date_et") or "")[:10] == latest
+        and session_skipped_falling_knife(row)
+    ]
+    inactive["session_date_et"] = latest or None
+    if not hits:
+        return inactive
+    accounts = [str(row.get("account_name") or "") for row in hits]
+    tickers: list[str] = []
+    for row in hits:
+        ticker = str(row.get("ticker") or "").upper()
+        if ticker and ticker not in tickers:
+            tickers.append(ticker)
+    detail = FALLING_KNIFE_TOOLTIP
+    if tickers:
+        detail = f"{FALLING_KNIFE_TOOLTIP} {', '.join(tickers)}."
+    return {
+        "active": True,
+        "label": FALLING_KNIFE_LABEL,
+        "tooltip": FALLING_KNIFE_TOOLTIP,
+        "detail": detail,
+        "accounts": accounts,
+        "session_date_et": latest or None,
+    }
+
+
+def _is_counted_fill(row: dict[str, Any]) -> bool:
+    return bool(row.get("filled")) and row.get("net_pnl") is not None
+
+
+def _path_drawdown(starting: float, nets: list[float]) -> tuple[float | None, float | None]:
+    if not nets:
+        return None, None
+    equity = float(starting)
+    peak = equity
+    worst_dollars = 0.0
+    worst_pct = 0.0
+    for net in nets:
+        equity += float(net)
+        if equity > peak:
+            peak = equity
+        drop = peak - equity
+        if drop > worst_dollars:
+            worst_dollars = drop
+            worst_pct = (drop / peak * 100.0) if peak > 0 else 0.0
+    return round(worst_pct, 2), round(worst_dollars, 2)
+
+
+def _drawdown_from_curve(
+    starting: float, curve: list[dict[str, Any]]
+) -> tuple[float | None, float | None]:
+    points = [point for point in curve if point.get("label") != "start"]
+    if not points:
+        return None, None
+    peak = float(starting)
+    worst_dollars = 0.0
+    worst_pct = 0.0
+    for point in points:
+        equity = float(point["equity"])
+        if equity > peak:
+            peak = equity
+        drop = peak - equity
+        if drop > worst_dollars:
+            worst_dollars = drop
+            worst_pct = (drop / peak * 100.0) if peak > 0 else 0.0
+    return round(worst_pct, 2), round(worst_dollars, 2)
+
+
+def _starting_cash(conn: sqlite3.Connection, account_name: str, default: float) -> float:
+    row = conn.execute(
+        "SELECT starting_cash FROM paper_accounts WHERE name = ?",
+        (account_name,),
+    ).fetchone()
+    if row is None or row["starting_cash"] is None:
+        return float(default)
+    return float(row["starting_cash"])
+
+
+def _book_card(
+    *,
+    account: str,
+    title: str,
+    starting: float,
+    equity: float,
+    fills: int,
+    win_rate: float | None,
+    drawdown_pct: float | None,
+    drawdown_dollars: float | None,
+) -> dict[str, Any]:
+    net = round(float(equity) - float(starting), 2)
+    if net > 0:
+        pnl_class = "up"
+    elif net < 0:
+        pnl_class = "down"
+    else:
+        pnl_class = "flat"
+    if fills <= 0 or win_rate is None:
+        win_text = "—"
+        win_rate_out = None
+    else:
+        win_rate_out = round(float(win_rate), 4)
+        win_text = f"{win_rate_out * 100:.1f}%"
+    if fills <= 0 or drawdown_pct is None or drawdown_dollars is None:
+        drawdown_text = "—"
+        drawdown_pct_out = None
+        drawdown_dollars_out = None
+    else:
+        drawdown_pct_out = round(float(drawdown_pct), 2)
+        drawdown_dollars_out = round(float(drawdown_dollars), 2)
+        dollar = (
+            _dollars(0.0)
+            if drawdown_dollars_out == 0
+            else f"−{_dollars(drawdown_dollars_out)}"
+        )
+        drawdown_text = f"{drawdown_pct_out:.2f}% · {dollar}"
+    return {
+        "account": account,
+        "title": title,
+        "starting_cash": round(float(starting), 2),
+        "equity": round(float(equity), 2),
+        "net_pnl": net,
+        "fills": int(fills),
+        "fill_target": REVIEW_FILL_BAR,
+        "win_rate": win_rate_out,
+        "max_drawdown_pct": drawdown_pct_out,
+        "max_drawdown_dollars": drawdown_dollars_out,
+        "balance_text": _dollars(equity),
+        "net_pnl_text": _signed_money(net),
+        "fills_text": f"{int(fills)} / {REVIEW_FILL_BAR} fills",
+        "win_rate_text": win_text,
+        "drawdown_text": drawdown_text,
+        "pnl_class": pnl_class,
+    }
+
+
+def _ledger_book(conn: sqlite3.Connection, account: str, title: str) -> dict[str, Any]:
+    try:
+        equity = float(get_paper_balance(conn, account)["equity"])
+    except Exception:
+        equity = float(PAPER_STARTING_CASH)
+    starting = _starting_cash(conn, account, PAPER_STARTING_CASH)
+    logs = list_session_logs(conn, account_name=account, limit=500)
+    fills = [row for row in logs if _is_counted_fill(row)]
+    fills.sort(key=lambda row: str(row.get("session_date_et") or ""))
+    nets = [float(row["net_pnl"]) for row in fills]
+    wins = sum(1 for net in nets if net > 0)
+    win_rate = None if not nets else wins / len(nets)
+    drawdown_pct, drawdown_dollars = _path_drawdown(starting, nets)
+    return _book_card(
+        account=account,
+        title=title,
+        starting=starting,
+        equity=equity,
+        fills=len(fills),
+        win_rate=win_rate,
+        drawdown_pct=drawdown_pct,
+        drawdown_dollars=drawdown_dollars,
+    )
+
+
+def _e4_book(conn: sqlite3.Connection) -> dict[str, Any]:
+    from investment_agent.e4_trend_shadow import E4_STARTING_CASH, e4_report
+
+    starting = float(E4_STARTING_CASH)
+    try:
+        report = e4_report(conn)
+    except Exception:
+        report = {}
+    balance = report.get("balance") if isinstance(report.get("balance"), dict) else None
+    if balance is not None and balance.get("equity") is not None:
+        equity = float(balance["equity"])
+    else:
+        equity = float(report.get("equity") or starting)
+    stored_start = report.get("starting_equity")
+    if stored_start is not None:
+        starting = float(stored_start)
+    fills = int(report.get("trades") or 0)
+    win_rate = None if fills <= 0 else report.get("win_rate")
+    if fills <= 0:
+        drawdown_pct, drawdown_dollars = None, None
+    else:
+        drawdown_pct, drawdown_dollars = _drawdown_from_curve(
+            starting, list(report.get("curve") or [])
+        )
+    return _book_card(
+        account="e4_trend_shadow",
+        title="Green Breather (E4)",
+        starting=starting,
+        equity=equity,
+        fills=fills,
+        win_rate=None if win_rate is None else float(win_rate),
+        drawdown_pct=drawdown_pct,
+        drawdown_dollars=drawdown_dollars,
+    )
+
+
+def review_book_scoreboard(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Three-book glance for the Review tab. Reads the ledgers. Does not trade."""
+    books = [
+        _ledger_book(conn, account, title)
+        for account, title in _REVIEW_BOOKS
+        if account != "e4_trend_shadow"
+    ]
+    books.append(_e4_book(conn))
+    return {
+        "ok": True,
+        "paper_only": True,
+        "execution_live": 0,
+        "starting_cash": PAPER_STARTING_CASH,
+        "fill_target": REVIEW_FILL_BAR,
+        "books": books,
+    }
+
+
+def render_review_scoreboard_html(payload: dict[str, Any]) -> str:
+    """Dark-theme card strip. Numbers come from ``review_book_scoreboard``."""
+    cards: list[str] = []
+    for book in payload.get("books") or []:
+        cards.append(
+            "<article class=\"scoreboard-card\" data-book=\"{account}\">"
+            "<h3 class=\"scoreboard-title\">{title}</h3>"
+            "<p class=\"scoreboard-balance\">{balance}"
+            "<span class=\"scoreboard-pnl {pnl_class}\">{net}</span></p>"
+            "<p class=\"scoreboard-line\"><span>Fills</span><strong>{fills}</strong></p>"
+            "<p class=\"scoreboard-line\"><span>Win rate</span><strong>{win}</strong></p>"
+            "<p class=\"scoreboard-line\"><span>Worst drawdown</span><strong>{dd}</strong></p>"
+            "</article>".format(
+                account=_esc(book.get("account") or ""),
+                title=_esc(book.get("title") or ""),
+                balance=_esc(book.get("balance_text") or "—"),
+                pnl_class=_esc(book.get("pnl_class") or "flat"),
+                net=_esc(book.get("net_pnl_text") or "—"),
+                fills=_esc(book.get("fills_text") or "—"),
+                win=_esc(book.get("win_rate_text") or "—"),
+                dd=_esc(book.get("drawdown_text") or "—"),
+            )
+        )
+    return "".join(cards)
 
 
 def _ticker_at_rank(scored: dict[str, dict[str, Any]], rank: int) -> str | None:

@@ -162,10 +162,13 @@ from investment_agent.execution.ops_audit import (
 from investment_agent.execution.paper_sim import resolve_fill_mode
 from investment_agent.dashboard.readouts import (
     annotate_session_row,
+    falling_knife_status,
     go_live_checklist,
     honest_vs_stored,
     paper_end_2026,
     random_control_strip,
+    render_review_scoreboard_html,
+    review_book_scoreboard,
     settled_cash_readout,
     market_activity_attribution,
     top3_why,
@@ -974,7 +977,9 @@ class PaperTickBody(BaseModel):
 @app.get("/api/paper/status")
 def api_paper_status(conn=Depends(_db)) -> dict[str, Any]:
     """Internal paper ledger status (no Robinhood)."""
-    return paper_status_payload(conn)
+    payload = paper_status_payload(conn)
+    payload["skipped_falling_knife"] = falling_knife_status(conn)
+    return payload
 
 
 @app.get("/api/paper/scoreboard")
@@ -1153,6 +1158,14 @@ def api_data_freshness(conn=Depends(_db)) -> dict[str, Any]:
 def api_review_walkforward(conn=Depends(_db)) -> dict[str, Any]:
     """Stored walk-forward report, or the command to produce one. Read-only."""
     return walkforward_report(conn)
+
+
+@app.get("/api/review/book-scoreboard")
+def api_review_book_scoreboard(conn=Depends(_db)) -> dict[str, Any]:
+    """Three-book Review strip. Display only."""
+    payload = review_book_scoreboard(conn)
+    payload["html"] = render_review_scoreboard_html(payload)
+    return payload
 
 
 @app.post("/api/paper/tick")

@@ -524,12 +524,15 @@ main {
 
 .gate-badge {
   display: inline-block;
+  flex: 0 0 auto;
   margin-left: 0.4rem;
   padding: 0.15rem 0.5rem;
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.04em;
+  line-height: 1.3;
+  white-space: nowrap;
   vertical-align: middle;
 }
 
@@ -541,6 +544,87 @@ main {
 .gate-badge.panic {
   background: rgba(239, 68, 68, 0.22);
   color: #fecaca;
+}
+
+.knife-pill:not([hidden]) {
+  display: inline-block;
+  flex: 0 0 auto;
+  margin-left: 0.4rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  white-space: nowrap;
+  vertical-align: middle;
+  background: rgba(59, 130, 246, 0.16);
+  color: #bfdbfe;
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  cursor: help;
+}
+
+.knife-note {
+  flex: 1 0 100%;
+  margin: 0.15rem 0 0;
+}
+
+.review-scoreboard {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.scoreboard-card {
+  background: #1a2332;
+  border: 1px solid var(--border);
+  border-top: 3px solid #3b82f6;
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+}
+
+.scoreboard-title {
+  margin: 0 0 0.35rem;
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+
+.scoreboard-balance {
+  margin: 0 0 0.55rem;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.scoreboard-pnl {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.92rem;
+  font-weight: 650;
+}
+
+.scoreboard-pnl.up { color: var(--green); }
+.scoreboard-pnl.down { color: #fca5a5; }
+.scoreboard-pnl.flat { color: var(--muted); }
+
+.scoreboard-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0.2rem 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.scoreboard-line strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+@media (max-width: 800px) {
+  .review-scoreboard {
+    grid-template-columns: 1fr;
+  }
 }
 
 .today-index-moves {
@@ -2873,8 +2957,9 @@ body.automation-stopped .auto-hero {
 
 .today-verdict {
   display: flex;
-  gap: 0.75rem;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
   margin: 0.35rem 0 0.75rem;
 }
 

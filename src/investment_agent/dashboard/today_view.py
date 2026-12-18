@@ -24,6 +24,7 @@ from investment_agent.account import (
 from investment_agent.daily_rhythm import ingest_schedule_installed
 from investment_agent.dashboard.readouts import (
     PAPER_WINDOW_SINCE,
+    falling_knife_status,
     honest_vs_stored,
     settled_cash_readout,
     top3_why,
@@ -794,4 +795,5 @@ def build_today_view(conn: sqlite3.Connection, *, now: datetime | None = None) -
         },
         "pnl": _pnl_windows(conn, clock.date()),
         "honest": _honest_line(honest_vs_stored(conn)),
+        "skipped_falling_knife": falling_knife_status(conn),
     }
