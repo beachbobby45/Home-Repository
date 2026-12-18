@@ -45,13 +45,24 @@ description: EOD ingest, FRED/Finnhub/yfinance data, 14-day period screener, ran
 FRED + Finnhub quotes + yfinance daily bars
   → ohlcv_daily, quotes, ticker_metrics, regime_snapshots
   → period_screener.build_ranked_candidates()
+  → overnight_funnel (Stage 0–5) → data/overnight_shortlist.json
+  → morning prep unions Special Watch (datacenter_us) into assessment
   → ranked list (#1, #2, #3…) for next session
 ```
+
+## Overnight funnel (Phase 1–2)
+
+- Module: `src/investment_agent/overnight_funnel.py`
+- CLI / Mac: `scripts/run_overnight_funnel.py`, `run_overnight_funnel_mac.sh`
+- Scheduled: `scripts/run_ingest_scheduled_mac.sh afterclose` runs `run_overnight_funnel.py --universe r1000` after the screener and before the daily close. A funnel failure is logged and does not skip the daily close. The LaunchAgent plist is not part of this step; it already execs that script.
+- Morning: `morning_assessment_tickers` rebuilds when `refresh_if_missing` is set and the handoff is missing or `stale` is True (>36h). Special Watch stays forced in. A rebuild error is logged; morning prep continues with the handoff it already had.
+- Expanded preset: `universe/r1000.txt` (`build_r1000_universe.py`)
+- Do **not** loosen the paper day gate: preserve ≥60 and SPY 20d > 0, produce ≥50, flip/exit floor 45. Special Watch must remain forced into morning assessment.
 
 ## Tests
 
 ```bash
-python3 -m pytest tests/test_ingest.py tests/test_historical.py tests/test_trading_days_period.py tests/test_data_freshness.py -q
+python3 -m pytest tests/test_ingest.py tests/test_historical.py tests/test_trading_days_period.py tests/test_data_freshness.py tests/test_overnight_funnel.py -q
 ```
 
 ## Related docs

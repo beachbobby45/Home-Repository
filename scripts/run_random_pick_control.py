@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Random-pick control vs #1 ranked — same fees/entry/exit/fill_mode as paper_sim.
+"""Bootstrap random control vs the gate book — same sizing, fees, and fill rules.
 
 Usage:
-  PYTHONPATH=src .venv/bin/python3 scripts/run_random_pick_control.py
-  PYTHONPATH=src .venv/bin/python3 scripts/run_random_pick_control.py \\
-      --since 2026-10-20 --top-n 20 --fill-mode trade_through --seed 42
+  PYTHONPATH=src python3 scripts/run_random_pick_control.py
+  PYTHONPATH=src python3 scripts/run_random_pick_control.py \\
+      --since 2026-10-20 --top-n 20 --draws 1000 --deploy 15000 --seed 42
 """
 
 from __future__ import annotations
@@ -18,7 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from investment_agent.db import connect, init_db  # noqa: E402
-from investment_agent.execution.random_control import run_random_pick_control  # noqa: E402
+from investment_agent.execution.random_control import (  # noqa: E402
+    DEFAULT_DEPLOY,
+    DEFAULT_DRAWS,
+    run_random_pick_control,
+)
 
 
 def main() -> int:
@@ -26,7 +30,8 @@ def main() -> int:
     p.add_argument("--since", default="2026-10-20")
     p.add_argument("--until", default=None)
     p.add_argument("--top-n", type=int, default=20)
-    p.add_argument("--deploy", type=float, default=5_000.0)
+    p.add_argument("--deploy", type=float, default=DEFAULT_DEPLOY)
+    p.add_argument("--draws", type=int, default=DEFAULT_DRAWS)
     p.add_argument("--fill-mode", default=None, help="touch|trade_through (default: env/PAPER_FILL_MODE)")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--lookback-days", type=int, default=60)
@@ -44,6 +49,7 @@ def main() -> int:
             deploy=args.deploy,
             fill_mode=args.fill_mode,
             seed=args.seed,
+            draws=args.draws,
             lookback_days=args.lookback_days,
             persist=not args.no_persist,
         )
@@ -56,11 +62,17 @@ def main() -> int:
             print("")
             beats = summary.get("beats_random")
             if beats is True:
-                print("Result: #1 ranked BEATS random control (expectancy).")
+                print(
+                    "Result: gate book BEATS the ranks #2–#20 bootstrap "
+                    f"(p={summary.get('p_value')})."
+                )
             elif beats is False:
-                print("Result: #1 ranked does NOT beat random control.")
+                print(
+                    "Result: gate book does NOT beat the ranks #2–#20 bootstrap "
+                    f"(p={summary.get('p_value')})."
+                )
             else:
-                print("Result: inconclusive (need comparable sessions on both arms).")
+                print("Result: inconclusive (need gate fills and control fills).")
             if not args.no_persist:
                 print("Persisted to app_settings key paper_random_control_summary")
         return 0

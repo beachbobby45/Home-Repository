@@ -10,10 +10,8 @@ from investment_agent.account import build_dashboard_summary, get_setting, set_s
 from investment_agent.finance import (
     DEFAULT_BUY_FEE,
     DEFAULT_SELL_FEE,
-    daily_profit_target,
+    position_notional,
     round_trip_fees,
-    sell_price_for_net_target,
-    target_move_pct,
     weekly_production_target,
 )
 from investment_agent.journal import (
@@ -27,7 +25,12 @@ from investment_agent.journal import (
 )
 from investment_agent.period_screener import build_ranked_candidates
 from investment_agent.regime import REGIME_SYMBOLS
-from investment_agent.strategy import ENTRY_DELAY_MINUTES, ENTRY_WINDOW_ET, STOP_PCT
+from investment_agent.strategy import (
+    ENTRY_DELAY_MINUTES,
+    ENTRY_WINDOW_ET,
+    STOP_PCT,
+    size_position_at_entry,
+)
 from investment_agent.dollar_target import load_dollar_history
 from investment_agent.pullback_entry import (
     LIMIT_FILL_DEADLINE,
@@ -58,6 +61,25 @@ TOP_PICK_NO_GO_DROP_PCT = 0.75  # aligns with stop width
 ACTIONABLE_PICK_SCAN = 10  # walk top N live ranked for tradability
 
 
+def _norm_ticker(value: object) -> str:
+    return str(value or "").strip().upper()
+
+
+def _dedupe_ticker_rows(rows: list[dict]) -> list[dict]:
+    """Keep the first row per ticker. Callers pass lists already best-first."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for row in rows:
+        sym = _norm_ticker(row.get("ticker"))
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        if row.get("ticker") != sym:
+            row = {**row, "ticker": sym}
+        out.append(row)
+    return out
+
+
 def _session_open_from_quote(quote: dict | None, fallback: float | None = None) -> float | None:
     if not quote:
         return fallback
@@ -81,10 +103,11 @@ def _pullback_plan_for_row(
     )
     if not session_open or session_open <= 0:
         return {}
+    # Lot, not the whole cash balance. The pullback plan then prices 1.50% / 0.75%.
     return compute_pullback_trade_plan(
         session_open=session_open,
         avg_range_pct=avg_range,
-        deploy_dollar=deploy,
+        deploy_dollar=position_notional(deploy),
         net_target=net_target,
     )
 
@@ -100,20 +123,21 @@ def _assess_pick_tradability(
 ) -> tuple[dict, dict, dict]:
     """Return (pullback_plan, tradability, dollar_history dict)."""
     avg_range = float(row.get("avg_range_pct") or 0) or None
-    plan = _pullback_plan_for_row(row, quote, deploy=deploy, net_target=net_target)
+    lot = position_notional(deploy)
+    plan = _pullback_plan_for_row(row, quote, deploy=lot, net_target=net_target)
     limit_entry = plan.get("limit_buy_price") or plan.get("entry_price")
     hist = load_dollar_history(
         conn,
         row["ticker"],
         end_date=today_et_str(),
-        deploy_dollar=deploy,
+        deploy_dollar=lot,
         net_target=net_target,
         avg_range_pct=avg_range,
     )
     tradability = assess_entry_tradability(
         quote=quote,
         entry_price=limit_entry or float(row.get("last_quote") or 0),
-        deploy_dollar=deploy,
+        deploy_dollar=lot,
         net_target=net_target,
         avg_range_pct=avg_range,
         dollar_history=hist,
@@ -401,11 +425,13 @@ def _live_ranked_candidates(conn: sqlite3.Connection, limit: int = ACTIONABLE_PI
         r for r in ranked
         if r.get("live_pass_today") and r.get("passes_dollar_rank_gate", True)
     ]
-    pinned = get_setting(conn, "pinned_pick_ticker", "").strip().upper()
+    live = _dedupe_ticker_rows(live)
+    pinned = _norm_ticker(get_setting(conn, "pinned_pick_ticker", ""))
     if pinned:
-        pin_row = next((r for r in ranked if r["ticker"] == pinned), None)
+        pin_row = next((r for r in ranked if _norm_ticker(r.get("ticker")) == pinned), None)
         if pin_row:
-            live = [pin_row] + [r for r in live if r["ticker"] != pinned]
+            pin_row = {**pin_row, "ticker": pinned}
+            live = [pin_row] + [r for r in live if _norm_ticker(r.get("ticker")) != pinned]
     return live[:limit]
 
 
@@ -418,17 +444,33 @@ def resolve_actionable_picks(
     block_new_longs: bool = False,
     confirmation_filter: callable | None = None,
     limit: int = 1,
+    allow_caution: bool = False,
 ) -> tuple[list[dict], list[dict]]:
-    """Return up to `limit` live ranked names that pass intraday tradability."""
+    """Return up to `limit` live ranked names that pass intraday tradability.
+
+    When ``allow_caution`` is True (paper propose soft scorer), CAUTION names stay
+    eligible so ``select_best_tradable`` can arm the best complete plan. NOT_TRADABLE
+    is always hard-dropped. Default False preserves panel / GO-only consumers.
+    """
     skipped: list[dict] = []
     selected: list[dict] = []
     candidates = _live_ranked_candidates(conn)
     want = max(1, int(limit))
+    hard_drop = {"NOT_TRADABLE"} if allow_caution else {"NOT_TRADABLE", "CAUTION"}
+    seen: set[str] = set()
 
     for idx, row in enumerate(candidates):
         if len(selected) >= want:
             break
-        sym = row["ticker"]
+        original = row.get("ticker")
+        sym = _norm_ticker(original)
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        row = {**row, "ticker": sym}
+        quote = quotes.get(original) if isinstance(quotes, dict) else None
+        if not quote:
+            quote = quotes.get(sym) if isinstance(quotes, dict) else None
         if confirmation_filter is not None and not confirmation_filter(sym, idx):
             skipped.append({
                 "ticker": sym,
@@ -437,7 +479,6 @@ def resolve_actionable_picks(
                 "verdict": "NOT_CONFIRMED",
             })
             continue
-        quote = quotes.get(sym)
         if not quote or not quote.get("price"):
             skipped.append({
                 "ticker": sym,
@@ -462,7 +503,7 @@ def resolve_actionable_picks(
             pick["source"] = "pinned"
 
         verdict = tradability.get("verdict")
-        if verdict in ("NOT_TRADABLE", "CAUTION"):
+        if verdict in hard_drop:
             skipped.append({
                 "ticker": sym,
                 "rank_score": row.get("score"),
@@ -493,6 +534,7 @@ def resolve_actionable_pick(
     net_target: float,
     block_new_longs: bool = False,
     confirmation_filter: callable | None = None,
+    allow_caution: bool = False,
 ) -> tuple[dict | None, list[dict]]:
     """Pick first live ranked name that passes intraday tradability for today's $ goal."""
     selected, skipped = resolve_actionable_picks(
@@ -503,6 +545,7 @@ def resolve_actionable_pick(
         block_new_longs=block_new_longs,
         confirmation_filter=confirmation_filter,
         limit=1,
+        allow_caution=allow_caution,
     )
     return (selected[0] if selected else None), skipped
 
@@ -655,39 +698,36 @@ def compute_trade_plan(
     net_target: float | None = None,
     stop_pct: float = STOP_PCT,
 ) -> dict:
-    """Shares, Growth-Plan sell price, stop price, and net P&L at each exit."""
-    if entry_price <= 0 or deploy_dollar <= 0:
+    """Shares, 1.50% sell, 0.75% stop, and the dollar result of that price move.
+
+    ``deploy_dollar`` is the account cash. Shares are bought with
+    min(cash, tier lot), then cut so the 0.75% stop risks at most $50.
+    ``net_target`` is not the sell price — the dollar result follows the shares.
+    """
+    _ = (net_target, stop_pct)
+    sized = size_position_at_entry(entry_price, deploy_dollar)
+    if not sized:
         return {}
-    shares = int((deploy_dollar - buy_fee) / entry_price)
-    if shares <= 0:
-        return {}
-    daily_goal = net_target if net_target is not None else daily_profit_target(deploy_dollar)
-    stop_px = entry_price * (1 - stop_pct / 100)
-    target_px = sell_price_for_net_target(
-        entry_price=entry_price,
-        shares=shares,
-        net_target=daily_goal,
-        buy_fee=buy_fee,
-        sell_fee=sell_fee,
-    )
-    target_px = round(target_px, 2)
-    notional = shares * entry_price
-    total_cost = notional + buy_fee
-    net_at_target = round(shares * (target_px - entry_price) - buy_fee - sell_fee, 2)
-    net_at_stop = round(shares * (stop_px - entry_price) - buy_fee - sell_fee, 2)
+    shares = int(sized["shares"])
+    entry = float(sized["entry_price"])
+    # Fees stay on the returned plan. Robinhood commission is $0, so they do
+    # not move the 1.50% price or the share count.
     return {
-        "entry_price": round(entry_price, 2),
+        "entry_price": entry,
         "shares": shares,
-        "notional": round(notional, 2),
-        "total_cost": round(total_cost, 2),
-        "target_price": target_px,
-        "stop_price": round(stop_px, 2),
-        "target_pct": round(target_move_pct(entry_price, target_px), 2),
-        "stop_pct": stop_pct,
-        "net_target": round(daily_goal, 2),
-        "net_at_target": net_at_target,
-        "net_at_stop": net_at_stop,
+        "notional": sized["notional"],
+        "sizing_notional": sized["sizing_notional"],
+        "total_cost": round(float(sized["notional"]) + buy_fee, 2),
+        "target_price": sized["target_price"],
+        "stop_price": sized["stop_price"],
+        "target_pct": sized["target_pct"],
+        "stop_pct": sized["stop_pct"],
+        "net_target": sized["net_target"],
+        "net_at_target": round(float(sized["net_at_target"]) - buy_fee - sell_fee, 2),
+        "net_at_stop": round(float(sized["net_at_stop"]) - buy_fee - sell_fee, 2),
         "fees_round_trip": round_trip_fees(buy_fee, sell_fee),
+        "uncapped_shares": sized["uncapped_shares"],
+        "stop_risk_dollars": sized["stop_risk_dollars"],
     }
 
 
@@ -714,28 +754,23 @@ def validate_planned_trade(
         deploy = build_dashboard_summary(conn).tradable_cash
 
     if shares is not None and shares > 0:
-        remaining = max(day_status["daily_target"] - day_status.get("today_realized_net", 0), 0)
-        plan = compute_trade_plan(
-            entry_price=planned_price,
-            deploy_dollar=planned_price * shares + DEFAULT_BUY_FEE,
-            net_target=remaining or day_status["daily_target"],
-        )
-        plan["shares"] = int(shares)
-        plan["notional"] = round(planned_price * shares, 2)
-        plan["total_cost"] = round(plan["notional"] + DEFAULT_BUY_FEE, 2)
-        stop_px = planned_price * (1 - STOP_PCT / 100)
-        s = int(shares)
-        daily_goal = remaining or day_status["daily_target"]
-        target_px = sell_price_for_net_target(
-            entry_price=planned_price,
-            shares=s,
-            net_target=daily_goal,
-        )
-        plan["target_price"] = round(target_px, 2)
-        plan["stop_price"] = round(stop_px, 2)
-        plan["target_pct"] = round(target_move_pct(planned_price, target_px), 2)
-        plan["net_at_target"] = round(s * (target_px - planned_price) - DEFAULT_BUY_FEE - DEFAULT_SELL_FEE, 2)
-        plan["net_at_stop"] = round(s * (stop_px - planned_price) - DEFAULT_BUY_FEE - DEFAULT_SELL_FEE, 2)
+        # A typed share count cannot reopen the price target. 1.50% / 0.75% stay,
+        # and the count cannot exceed the $50 stop-risk cap.
+        plan = size_position_at_entry(planned_price, max(deploy, planned_price * float(shares)))
+        if plan:
+            capped = int(plan["shares"])
+            s = min(int(shares), capped)
+            if s < capped and s > 0:
+                scale = s / capped
+                plan = dict(plan)
+                plan["shares"] = s
+                plan["recommended_shares"] = s
+                plan["notional"] = round(planned_price * s, 2)
+                plan["net_target"] = round(float(plan["net_target"]) * scale, 2)
+                plan["net_at_target"] = plan["net_target"]
+                plan["net_at_stop"] = round(float(plan["net_at_stop"]) * scale, 2)
+                plan["stop_risk_dollars"] = round(float(plan["stop_risk_dollars"]) * scale, 2)
+            plan["total_cost"] = round(float(plan["notional"]) + DEFAULT_BUY_FEE, 2)
     else:
         remaining = max(day_status["daily_target"] - day_status.get("today_realized_net", 0), 0)
         plan = compute_trade_plan(
@@ -838,7 +873,7 @@ def validate_planned_trade(
         verdict = "NO_GO"
         messages.append("Could not size trade — check price and deploy amount.")
 
-    headline = "Recommended — proceed in E*TRADE" if verdict == "GO" else (
+    headline = "Recommended — paper or Robinhood limit" if verdict == "GO" else (
         "Caution — review before buying" if verdict == "CAUTION" else "Not recommended — do not buy"
     )
 
@@ -944,6 +979,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     now = now_et()
     phase = session_phase(now)
     summary = build_dashboard_summary(conn)
+    sizing_cash = position_notional(float(summary.tradable_cash or 0))
     day = today_et_str()
     today_net = compute_today_realized_net(conn, day)
     daily_target = summary.daily_target
@@ -964,9 +1000,12 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         confirmations_to_dict,
         confirmation_pass_threshold,
         evaluate_session_confirmations,
+        produce_ma_open,
     )
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY
     from investment_agent.market_activity import (
         GO_SESSION_MIN,
+        blocks_new_proposals,
         evaluate_market_activity,
         market_activity_to_dict,
     )
@@ -976,6 +1015,8 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     )
 
     market_activity = market_activity_to_dict(evaluate_market_activity(conn, when=now, persist=False))
+    market_blocks = blocks_new_proposals(market_activity)
+    context_only = market_activity.get("day_gate_mode") == DAY_GATE_CONTEXT_ONLY
     confirmations = confirmations_to_dict(
         evaluate_session_confirmations(
             conn,
@@ -986,12 +1027,13 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     )
 
     confirmation_filter = None
-    if market_activity.get("allow_trade"):
+    produce_open = produce_ma_open(market_activity) or (context_only and not market_blocks)
+    if not market_blocks:
         conf_map = {item["ticker"]: item for item in confirmations}
         market_band = market_activity.get("band")
 
         def confirmation_filter(ticker: str, rank_index: int) -> bool:
-            if not _rank_eligible(rank_index, market_band):
+            if not _rank_eligible(rank_index, market_band, produce_open=produce_open):
                 return False
             item = conf_map.get(ticker)
             return bool(item and item.get("passes"))
@@ -999,7 +1041,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     pick, skipped_picks = resolve_actionable_pick(
         conn,
         quotes=quotes,
-        deploy=summary.tradable_cash,
+        deploy=sizing_cash,
         net_target=net_for_plan,
         block_new_longs=summary.block_new_longs,
         confirmation_filter=confirmation_filter,
@@ -1023,7 +1065,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         pick={"ticker": pick["ticker"]} if pick else None,
         quotes=quotes,
         market_activity=market_activity,
-        deploy_dollar=float(summary.tradable_cash or 0),
+        deploy_dollar=sizing_cash,
         net_target=net_for_plan,
         block_new_longs=summary.block_new_longs,
         when=now,
@@ -1153,23 +1195,33 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
 
     ma_summary = market_activity.get("summary") or "Market Activity pending"
     ma_score = int(market_activity.get("score") or 0)
-    if not market_activity.get("allow_trade"):
+    if market_blocks:
+        panic = bool(market_activity.get("extreme_panic_pause"))
+        block_label = "PANIC PAUSE" if panic else "NO TRADE"
         add_check(
             "Market Activity",
             False,
-            f"{ma_score}/100 — {market_activity.get('band_label', 'blocked')} · NO TRADE",
+            f"{ma_score}/100 — {market_activity.get('band_label', 'blocked')} · {block_label}",
             blocking=phase == "trade_window",
         )
         if phase == "trade_window" and verdict in ("GO", "CAUTION"):
             verdict = "NO_GO"
-            headline = "DO NOT TRADE TODAY"
-            detail = ma_summary
+            headline = "PANIC PAUSE — no new longs" if panic else "DO NOT TRADE TODAY"
+            detail = market_activity.get("panic_reason") or ma_summary
         elif phase in ("opening_wait", "pre_market"):
             detail = f"{detail} · Preliminary: {ma_summary}"
             if phase == "opening_wait" and opening_drive and opening_drive.get("eligible_early_entry"):
                 verdict = "WAIT"
                 headline = "Opening period — day blocked"
                 opening_drive = {**opening_drive, "eligible_early_entry": False}
+    elif context_only:
+        delta = market_activity.get("market_context_delta")
+        delta_txt = "n/a" if delta is None else f"{float(delta):+.1f} pts"
+        add_check(
+            "Market Activity",
+            True,
+            f"{ma_score}/100 — context only ({delta_txt})",
+        )
     else:
         ma_ok_msg = f"{ma_score}/100 — {market_activity.get('band_label', 'ok')} · entries allowed"
         if ma_score < GO_SESSION_MIN:
@@ -1178,8 +1230,9 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         if phase == "trade_window" and ma_score < GO_SESSION_MIN and verdict == "GO":
             verdict = "CAUTION"
             headline = "Caution — average market day"
+            confirm_who = "a top-3 name confirms" if produce_open else "#1 confirms"
             detail = (
-                f"Market Activity {ma_score}/100 — trade only if #1 confirms "
+                f"Market Activity {ma_score}/100 — trade only if {confirm_who} "
                 f"(≥{CONFIRMATION_PASS_CAUTION_MIN})"
             )
         elif phase == "opening_wait" and ma_score < GO_SESSION_MIN and verdict == "GO":
@@ -1190,7 +1243,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
                 f"(confirm ≥{CONFIRMATION_PASS_CAUTION_MIN} at 10:00)"
             )
 
-    if market_activity.get("allow_trade") and phase == "trade_window":
+    if not market_blocks and phase == "trade_window":
         confirmed = [c for c in confirmations if c.get("passes") and c.get("eligible")]
         if pick and pick.get("ticker"):
             pick_conf = next((c for c in confirmations if c.get("ticker") == pick["ticker"]), None)
@@ -1458,7 +1511,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         pick_detail = _build_pick_detail(
             pick,
             quote=pick_quote,
-            deploy=float(pick.get("suggested_size") or summary.tradable_cash),
+            deploy=float(pick.get("suggested_size") or sizing_cash),
             net_target=net_for_plan,
         )
         if pick_change is not None:
@@ -1534,7 +1587,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         plan, t, hist_dict = _assess_pick_tradability(
             row,
             quote,
-            deploy=float(row.get("suggested_size") or summary.tradable_cash),
+            deploy=float(row.get("suggested_size") or sizing_cash),
             net_target=net_for_plan,
             conn=conn,
             block_new_longs=summary.block_new_longs,
@@ -1554,7 +1607,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         second_pick_detail = _build_pick_detail(
             second_row,
             quote=second_quote,
-            deploy=float(second_row.get("suggested_size") or summary.tradable_cash),
+            deploy=float(second_row.get("suggested_size") or sizing_cash),
             net_target=net_for_plan,
         )
 
@@ -1582,8 +1635,8 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     show_no_trade_banner = (
         phase in ("trade_window", "opening_wait", "pre_market")
         and (
-            not market_activity.get("allow_trade")
-            or headline in ("DO NOT TRADE TODAY", "No confirming setup")
+            market_blocks
+            or headline in ("DO NOT TRADE TODAY", "PANIC PAUSE — no new longs", "No confirming setup")
         )
     )
     exit_ticker = open_positions[0]["ticker"] if open_positions else None
@@ -1596,8 +1649,8 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         "show_no_trade_banner": show_no_trade_banner,
         "no_trade_headline": "DO NOT TRADE TODAY" if show_no_trade_banner else None,
         "no_trade_detail": (
-            market_activity.get("summary")
-            if not market_activity.get("allow_trade")
+            market_activity.get("panic_reason") or market_activity.get("summary")
+            if market_blocks
             else detail
         )
         if show_no_trade_banner
@@ -1618,15 +1671,19 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
             ),
         },
         "market_activity_components": market_activity.get("components") or {},
-        "block_new_proposals": phase == "trade_window" and not market_activity.get("allow_trade"),
+        "block_new_proposals": phase == "trade_window" and market_blocks,
         "market_activity_caution": bool(
-            market_activity.get("allow_trade")
+            not context_only
+            and market_activity.get("allow_trade")
             and int(market_activity.get("score") or 0) < GO_SESSION_MIN
         ),
         "caution_headline": (
             "CAUTION — average market day"
-            if market_activity.get("allow_trade")
-            and int(market_activity.get("score") or 0) < GO_SESSION_MIN
+            if (
+                not context_only
+                and market_activity.get("allow_trade")
+                and int(market_activity.get("score") or 0) < GO_SESSION_MIN
+            )
             else None
         ),
         "opening_drive": opening_drive,
@@ -1659,7 +1716,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
             and (not weekly_target_met or exceptional.get("active"))
             and not stopped
             and portfolio_risk.verdict == "approved"
-            and market_activity.get("allow_trade")
+            and not market_blocks
             and (
                 phase == "trade_window"
                 or (

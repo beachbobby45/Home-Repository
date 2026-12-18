@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-time: enable automatic data refresh at 6:30 AM and 4:30 PM (Mac local time).
+# One-time: enable automatic data refresh at 6:30 AM and 4:30 PM, Monday–Friday (Mac local time).
 # Double-click in Finder. No Terminal typing needed after this.
 
 cd "$(dirname "$0")/.." || exit 1

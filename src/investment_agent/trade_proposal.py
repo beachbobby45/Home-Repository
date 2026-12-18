@@ -239,16 +239,25 @@ def generate_proposals(
     cfg = settings or Settings.from_env()
     summary = build_dashboard_summary(conn)
 
-    from investment_agent.market_activity import evaluate_market_activity, market_activity_to_dict
+    from investment_agent.market_activity import (
+        blocks_new_proposals,
+        evaluate_market_activity,
+        market_activity_to_dict,
+    )
     from investment_agent.trading_day import now_et, session_phase
 
     now = now_et()
     phase = session_phase(now)
     market_activity = market_activity_to_dict(evaluate_market_activity(conn, when=now, persist=False))
-    if phase == "trade_window" and not market_activity.get("allow_trade"):
+    if phase == "trade_window" and blocks_new_proposals(market_activity):
+        if market_activity.get("extreme_panic_pause"):
+            reason = market_activity.get("panic_reason") or "extreme tape"
+            error = f"PANIC PAUSE — {reason} — DO NOT TRADE"
+        else:
+            error = "Market Activity blocks new trades today — DO NOT TRADE"
         return {
             "ok": False,
-            "error": "Market Activity blocks new trades today — DO NOT TRADE",
+            "error": error,
             "market_activity": market_activity,
             "created": [],
             "skipped": [],

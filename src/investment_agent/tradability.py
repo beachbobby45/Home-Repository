@@ -9,14 +9,11 @@ from __future__ import annotations
 import sqlite3
 
 from investment_agent.finance import (
-    DEFAULT_BUY_FEE,
     daily_profit_target,
     round_trip_fees,
-    sell_price_for_net_target,
-    target_move_pct,
 )
 from investment_agent.dollar_target import DollarHistoryStats, assess_dollar_reachability
-from investment_agent.strategy import STOP_PCT
+from investment_agent.strategy import size_position_at_entry
 
 # Gap-and-chase filters (from Aug 2026 week review — NFLX Wed gap)
 MAX_GAP_UP_PCT = 1.0
@@ -92,28 +89,23 @@ def _trade_plan(
     deploy_dollar: float,
     net_target: float,
 ) -> dict:
-    if entry_price <= 0 or deploy_dollar <= 0:
+    """1.50% target and 0.75% stop on the tier lot, capped at $50 of stop risk.
+
+    ``net_target`` is ignored for the sell price. The dollar result is on the plan.
+    """
+    _ = net_target
+    sized = size_position_at_entry(entry_price, deploy_dollar)
+    if not sized:
         return {}
-    shares = int((deploy_dollar - DEFAULT_BUY_FEE) / entry_price)
-    if shares <= 0:
-        return {}
-    stop_px = entry_price * (1 - STOP_PCT / 100)
-    target_px = round(
-        sell_price_for_net_target(
-            entry_price=entry_price,
-            shares=shares,
-            net_target=net_target,
-        ),
-        2,
-    )
-    fees = round_trip_fees()
     return {
-        "entry_price": round(entry_price, 2),
-        "shares": shares,
-        "target_price": target_px,
-        "stop_price": round(stop_px, 2),
-        "target_pct": round(target_move_pct(entry_price, target_px), 2),
-        "fees_round_trip": fees,
+        "entry_price": sized["entry_price"],
+        "shares": sized["shares"],
+        "target_price": sized["target_price"],
+        "stop_price": sized["stop_price"],
+        "target_pct": sized["target_pct"],
+        "net_target": sized["net_target"],
+        "fees_round_trip": round_trip_fees(),
+        "stop_risk_dollars": sized["stop_risk_dollars"],
     }
 
 
@@ -131,8 +123,17 @@ def assess_entry_tradability(
     max_chase_above_open_pct: float | None = None,
 ) -> dict:
     """Return tradability verdict for entering at ``entry_price`` right now."""
-    goal = net_target if net_target is not None else daily_profit_target(deploy_dollar)
-    plan = _trade_plan(entry_price=entry_price, deploy_dollar=deploy_dollar, net_target=goal)
+    # Price target is 1.50% of the tier-lot size. The dollar goal follows the
+    # capped shares, so reachability is not judged against an unreachable $150
+    # on a position the $50 stop-risk cap has already shrunk.
+    plan = _trade_plan(
+        entry_price=entry_price,
+        deploy_dollar=deploy_dollar,
+        net_target=net_target if net_target is not None else daily_profit_target(deploy_dollar),
+    )
+    goal = float(plan.get("net_target") or 0) or (
+        net_target if net_target is not None else daily_profit_target(deploy_dollar)
+    )
     if not plan or not quote:
         return {
             "verdict": "UNKNOWN",

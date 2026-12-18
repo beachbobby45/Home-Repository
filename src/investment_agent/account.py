@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -52,9 +53,19 @@ SWEEP_SCHEDULE_KEY = "sweep_schedule"
 
 # Day authorization policy (separate from paper/live journal tagging).
 DAY_GATE_MODE_KEY = "day_gate_mode"
+DAY_GATE_MODE_ENV = "DAY_GATE_MODE"
 DAY_GATE_PRESERVE = "preserve"  # MA ≥60 + bull gate (strict capital protection)
 DAY_GATE_PRODUCE = "produce"  # MA ≥50, bull gate not required (v1 paper calibration)
-VALID_DAY_GATE_MODES = frozenset({DAY_GATE_PRESERVE, DAY_GATE_PRODUCE})
+# Alias of the original strict hard veto so a caller can ask for "the hard veto"
+# without landing on the paper context-only path.
+DAY_GATE_HARD_VETO = "hard_veto"
+# Paper default: Market Activity is a weighted input, not a hard block,
+# except the extreme-panic floor.
+DAY_GATE_CONTEXT_ONLY = "context_only"
+VALID_DAY_GATE_MODES = frozenset(
+    {DAY_GATE_PRESERVE, DAY_GATE_PRODUCE, DAY_GATE_HARD_VETO, DAY_GATE_CONTEXT_ONLY}
+)
+HARD_VETO_MODES = frozenset({DAY_GATE_PRESERVE, DAY_GATE_PRODUCE, DAY_GATE_HARD_VETO})
 
 
 @dataclass(frozen=True)
@@ -158,15 +169,42 @@ def set_trading_mode(conn: sqlite3.Connection, mode: str) -> str:
     return normalized
 
 
+def normalize_day_gate_mode(raw: str | None) -> str | None:
+    """Return a known mode, or None when the value is missing or not recognized."""
+    if raw is None:
+        return None
+    normalized = str(raw).lower().strip()
+    if normalized in VALID_DAY_GATE_MODES:
+        return normalized
+    return None
+
+
+def default_day_gate_mode(trading_mode: str) -> str:
+    """Paper defaults to context-only. Live keeps the produce hard veto."""
+    if trading_mode == TRADING_MODE_LIVE:
+        return DAY_GATE_PRODUCE
+    return DAY_GATE_CONTEXT_ONLY
+
+
 def get_day_gate_mode(conn: sqlite3.Connection) -> str:
-    # Default produce for paper calibration (v1) — preserve remains available via UI/API.
-    raw = get_setting(conn, DAY_GATE_MODE_KEY, DAY_GATE_PRODUCE).lower().strip()
-    return raw if raw in VALID_DAY_GATE_MODES else DAY_GATE_PRODUCE
+    """Resolve DAY_GATE_MODE: env, then the stored setting, then the mode default.
+
+    An explicit env value wins so a paper worker can be pinned without rewriting
+    the database. An empty or unknown value is ignored. Paper with nothing set
+    uses context_only. Live with nothing set stays on produce.
+    """
+    from_env = normalize_day_gate_mode(os.environ.get(DAY_GATE_MODE_ENV))
+    if from_env:
+        return from_env
+    stored = normalize_day_gate_mode(get_setting(conn, DAY_GATE_MODE_KEY, ""))
+    if stored:
+        return stored
+    return default_day_gate_mode(get_trading_mode(conn))
 
 
 def set_day_gate_mode(conn: sqlite3.Connection, mode: str) -> str:
-    normalized = mode.lower().strip()
-    if normalized not in VALID_DAY_GATE_MODES:
+    normalized = normalize_day_gate_mode(mode)
+    if normalized is None:
         raise ValueError(
             f"day_gate_mode must be one of: {', '.join(sorted(VALID_DAY_GATE_MODES))}"
         )

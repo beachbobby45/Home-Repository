@@ -37,7 +37,7 @@ def _bars_fill_then_target(day: str) -> list[dict]:
     # Fill bar trades through buy 99.5 without touching stop 98.5; next bar hits target 101.
     return [
         {
-            "ts": f"{day}T09:35:00-05:00",
+            "ts": f"{day}T10:00:00-05:00",
             "open": 100.0,
             "high": 100.5,
             "low": 99.0,

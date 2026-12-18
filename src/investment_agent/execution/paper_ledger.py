@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
 
-PAPER_STARTING_CASH = 5_000.0
+# December 2026 paper → January 2027 live: size twin books at the planned
+# $15k Robinhood seed so fills/targets match go-live (~1.50% → ~$225/trade).
+PAPER_STARTING_CASH = 15_000.0
+PAPER_TOPUP_NOTE = "dec_2026_scale_to_15k"
 ACCOUNT_GATE = "gate_approved"
 ACCOUNT_ALL = "all_signals"
 PAPER_ACCOUNTS = (ACCOUNT_GATE, ACCOUNT_ALL)
@@ -294,6 +297,86 @@ def repair_virgin_paper_cash(
     }
 
 
+def top_up_paper_books_to_target(
+    conn: sqlite3.Connection,
+    *,
+    target_equity: float = PAPER_STARTING_CASH,
+    note: str = PAPER_TOPUP_NOTE,
+) -> dict[str, Any]:
+    """Credit settled cash so each book's equity reaches ``target_equity``.
+
+    Preserves fills, session logs, and unsettled rows. Only raises cash (and
+    ``starting_cash`` by the same credit) so Oct–Nov history stays coherent.
+    Idempotent: books already at/above target are left alone.
+    """
+    ensure_paper_schema(conn)
+    ensure_paper_accounts(conn, starting_cash=float(target_equity))
+    now = _now_et_iso()
+    target = float(target_equity)
+    if target <= 0:
+        raise ValueError("target_equity must be positive")
+    results: dict[str, Any] = {
+        "ok": True,
+        "target_equity": target,
+        "note": str(note or PAPER_TOPUP_NOTE),
+        "books": {},
+    }
+    for name in PAPER_ACCOUNTS:
+        bal = get_paper_balance(conn, name)
+        settled = float(bal["settled_cash"])
+        unsettled = float(bal["unsettled_cash"])
+        equity = float(bal["equity"])
+        # Prefer settled+unsettled if equity row is stale.
+        cash_total = settled + unsettled
+        basis_equity = max(equity, cash_total)
+        fill_n = count_paper_fills(conn, name)
+        acct = conn.execute(
+            "SELECT starting_cash FROM paper_accounts WHERE name = ?",
+            (name,),
+        ).fetchone()
+        starting = float(acct["starting_cash"] if acct else PAPER_STARTING_CASH)
+
+        if basis_equity + 0.005 >= target:
+            results["books"][name] = {
+                "status": "already_at_or_above",
+                "equity": round(basis_equity, 2),
+                "settled_cash": round(settled, 2),
+                "unsettled_cash": round(unsettled, 2),
+                "starting_cash": round(starting, 2),
+                "fill_count": fill_n,
+            }
+            continue
+
+        credit = round(target - basis_equity, 2)
+        new_settled = round(settled + credit, 2)
+        new_equity = round(basis_equity + credit, 2)
+        new_starting = round(starting + credit, 2)
+        conn.execute(
+            """
+            UPDATE paper_balances
+            SET settled_cash = ?, equity = ?, updated_at = ?
+            WHERE account_name = ?
+            """,
+            (new_settled, new_equity, now, name),
+        )
+        conn.execute(
+            "UPDATE paper_accounts SET starting_cash = ? WHERE name = ?",
+            (new_starting, name),
+        )
+        results["books"][name] = {
+            "status": "topped_up",
+            "credit": credit,
+            "from_equity": round(basis_equity, 2),
+            "to_equity": round(new_equity, 2),
+            "settled_cash": new_settled,
+            "unsettled_cash": round(unsettled, 2),
+            "starting_cash": new_starting,
+            "fill_count": fill_n,
+            "note": str(note or PAPER_TOPUP_NOTE),
+        }
+    return results
+
+
 def get_paper_balance(conn: sqlite3.Connection, account_name: str) -> dict[str, Any]:
     ensure_paper_accounts(conn)
     row = conn.execute(
@@ -429,15 +512,10 @@ def purge_eval_sim_pollution(
 
 
 def next_trading_day_et(session_date: date | str) -> str:
-    """Next weekday after session_date (simple exchange calendar; holidays ignored)."""
-    if isinstance(session_date, str):
-        d = date.fromisoformat(session_date[:10])
-    else:
-        d = session_date
-    nxt = d + timedelta(days=1)
-    while nxt.weekday() >= 5:
-        nxt += timedelta(days=1)
-    return nxt.isoformat()
+    """Next NYSE session (T+1). Skips weekends and full-day market holidays."""
+    from investment_agent.execution.market_calendar import next_trading_day
+
+    return next_trading_day(session_date).isoformat()
 
 
 def settle_due_cash(
@@ -500,6 +578,9 @@ def apply_round_trip(
     exit_ts: str | None,
 ) -> dict[str, Any]:
     """Debit settled for buy; credit sale proceeds to unsettled (T+1)."""
+    from investment_agent.execution.settled_cash import require_whole_shares
+
+    shares = require_whole_shares(shares)
     ensure_paper_accounts(conn)
     settle_due_cash(conn, session_date_et=session_date_et, account_name=account_name)
     bal = get_paper_balance(conn, account_name)
@@ -726,16 +807,34 @@ def paper_scoreboard(
         }
 
     primary = arms[ACCOUNT_GATE]
+    # Display bar matches go_live. The 30-fill reading stays only on legacy_paper_pass.
+    from investment_agent.execution.go_live import (
+        EARLIEST_LIVE_DATE,
+        FILL_PROGRESS_TARGET,
+        MAX_CONTROL_P_VALUE,
+        MAX_DRAWDOWN_PCT,
+        MIN_FILLS,
+        MIN_PROFIT_FACTOR,
+    )
+
+    legacy_min_fills = 30
     criteria = {
-        "min_fills": 30,
-        "positive_expectancy": True,
-        "max_drawdown_pct": 10.0,
-        "beat_all_signals_optional": True,
-        "beat_random_control": True,
+        "min_fills": MIN_FILLS,
+        "fill_progress_target": FILL_PROGRESS_TARGET,
+        "expectancy_lower_90_above": 0,
+        "win_rate_lower_bound_above_breakeven": True,
+        "min_profit_factor": MIN_PROFIT_FACTOR,
+        "max_control_p_value": MAX_CONTROL_P_VALUE,
+        "max_drawdown_pct": MAX_DRAWDOWN_PCT,
+        "weekly_principal_up": True,
+        "ops_clean": True,
+        "earliest_live_date": EARLIEST_LIVE_DATE.isoformat(),
+        "written_go": True,
+        "legacy_min_fills": legacy_min_fills,
     }
-    pass_fills = primary["fills"] >= criteria["min_fills"]
+    pass_fills = primary["fills"] >= legacy_min_fills
     pass_exp = (primary["expectancy_per_fill"] or 0) > 0
-    pass_dd = primary["drawdown_pct_from_start"] <= criteria["max_drawdown_pct"]
+    pass_dd = primary["drawdown_pct_from_start"] <= MAX_DRAWDOWN_PCT
 
     from investment_agent.execution.random_control import get_random_control_summary
 
@@ -748,12 +847,23 @@ def paper_scoreboard(
     if rc is None:
         notes += " Run scripts/run_random_pick_control.py to populate random_control_ok."
     elif random_control_ok is True:
-        notes += " Random-pick control: #1 beats random (persisted)."
+        notes += (
+            " Random control: gate-book filled expectancy beats the "
+            "ranks #2–#20 bootstrap (no-fills excluded)."
+        )
     elif random_control_ok is False:
-        notes += " Random-pick control: #1 does not beat random."
+        notes += " Random control: gate book does not beat the ranks #2–#20 bootstrap."
     else:
-        notes += " Random-pick control: inconclusive."
+        notes += " Random control: inconclusive (need gate fills and control fills)."
 
+    from investment_agent.execution.go_live import assess_go_live
+
+    go_live = assess_go_live(conn, since=since, until=until)
+    from investment_agent.dashboard.readouts import honest_vs_stored
+
+    compared = honest_vs_stored(conn)
+    honest_block = compared.get("honest") if compared.get("available") else None
+    honest_fills = None if not isinstance(honest_block, dict) else honest_block.get("fills")
     return {
         "window": {"since": since, "until": until},
         "primary_arm": ACCOUNT_GATE,
@@ -766,6 +876,11 @@ def paper_scoreboard(
             "random_control_ok": random_control_ok,
         },
         "random_control": rc,
-        "paper_pass": pass_fills and pass_exp and pass_dd,
+        "legacy_paper_pass": pass_fills and pass_exp and pass_dd,
+        "stored_fills": primary["fills"],
+        "honest_fills": honest_fills,
+        "honest_status": compared.get("status"),
+        "go_live": go_live,
+        "paper_pass": go_live["paper_pass"],
         "notes": notes,
     }

@@ -12,6 +12,9 @@ Intraday **alerting and analysis** system: CIO + sub-agents → dashboard recomm
 | **[PHASE1_CAPITAL_BUILDER_SPEC.md](docs/PHASE1_CAPITAL_BUILDER_SPEC.md)** | Phase 1 Capital Builder spec |
 | **[skills/README.md](skills/README.md)** | Cursor domain skills + baseline restore (`v0.8-pre-phase1b`) |
 | **[AI_Investment_Agent_Spec.md](docs/AI_Investment_Agent_Spec.md)** | Technical appendix (gates, schemas; some v2 items superseded by v3) |
+| **[PAPER_GO_CHECKLIST.md](docs/PAPER_GO_CHECKLIST.md)** | Paper → live written go checklist |
+| **[ROBINHOOD_MCP_EXECUTION_DESIGN.md](docs/ROBINHOOD_MCP_EXECUTION_DESIGN.md)** | Robinhood MCP execution design (app decides, Stock Bot executes). Not enabled. `EXECUTION_LIVE` stays 0. |
+| **[ACCOUNT_SNAPSHOT_SCHEMA.md](docs/ACCOUNT_SNAPSHOT_SCHEMA.md)** | Read-only Robinhood `account_snapshot.json` contract. No order placement. |
 
 ## Phase 0 — Start here
 
