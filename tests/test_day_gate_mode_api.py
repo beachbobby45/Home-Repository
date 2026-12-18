@@ -41,10 +41,11 @@ def test_day_gate_mode_get_and_put(client) -> None:
     r = http.get("/api/settings/day-gate-mode")
     assert r.status_code == 200
     body = r.json()
-    assert body["mode"] == "produce"  # v1 paper default
+    assert body["mode"] == "context_only"  # paper default
     assert body["trade_min"] == 60
     assert body["produce_trade_min"] == 50
     assert body["bull_gate_required"] is False
+    assert body["context_only"] is True
 
     put = http.put("/api/settings/day-gate-mode", json={"mode": "preserve"})
     assert put.status_code == 200, put.text

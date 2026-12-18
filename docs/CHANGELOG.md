@@ -2,6 +2,15 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.42 — Market activity context
+
+- Paper mode's day gate now defaults to `DAY_GATE_MODE=context_only`. Market Activity is a bounded tape adjustment, `clamp(((score - 50) / 50) * 6, -6, 6)`, added to the confirmation score. One confirmation threshold applies after that adjustment: 72. A name that clears confirmation and tradability is not hard-blocked because the tape is soft.
+- The extreme-panic floor still pauses new longs when the score is below 25 or SPY's intraday change is at or below -2.5%. Opening Drive (09:35–09:46 ET) still requires a score of at least 45, and no panic pause. From 10:00–14:30 ET the context-only rule is the one that runs.
+- `preserve` (score ≥ 60 and SPY 20-day return above 0), `produce` (score ≥ 50), and `hard_veto` (the same strict veto as preserve) still hard-block. `allow_trade` and `preserve_allow_trade` stay on the evaluation so shadow compare and attribution keep their columns. In context-only, `allow_trade` is the legacy produce pass/block.
+- Set the mode with the `DAY_GATE_MODE` environment variable or the stored day-gate setting. The environment value wins. Live mode with nothing set stays on produce. Ops Today keeps the live score, band, and SPY/DIA/QQQ moves, and shows a CONTEXT ONLY or PANIC PAUSE badge next to Legacy Produce. The Review tab splits filled paper trades at MA 50 (count, win rate, net P&L, expectancy).
+
+The profit target stays 1.50%, the stop stays 0.75%, the stop-risk cap stays $50, minimum reward-to-risk stays 1.5, max positions stay 2, and the 2% / 5% / 10% drawdown limits, PDT guard, and kill switch are unchanged. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1.
+
 ## 0.9.41 — 5-minute index quotes
 
 - After 0.9.40, today's Market Activity read uses same-day `quotes` for SPY, DIA, and QQQ when they are strictly newer than the morning `plus_15m` snapshot. Those rows were still written only by hourly `trade_refresh` (`scripts/run_refresh_live.py`) after 10:00 ET, so the paper worker and the dashboard could lag the indexes by up to an hour.

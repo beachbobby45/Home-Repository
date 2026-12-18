@@ -858,6 +858,77 @@ def scored_rank(scored: dict[str, dict[str, Any]]) -> list[int]:
     return sorted(rank for rank in ranks if rank > 0)
 
 
+MA_ATTRIBUTION_SPLIT = 50
+
+
+def _attribution_bucket(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    signals = [row for row in rows if str(row.get("ticker") or "").strip()]
+    trades = []
+    for row in signals:
+        if not row.get("filled") or row.get("net_pnl") is None:
+            continue
+        try:
+            net = float(row["net_pnl"])
+        except (TypeError, ValueError):
+            continue
+        trades.append(net)
+    wins = [net for net in trades if net > 0]
+    count = len(trades)
+    return {
+        "signals": len(signals),
+        "count": count,
+        "wins": len(wins),
+        "win_rate": None if count == 0 else round(len(wins) / count, 4),
+        "net_pnl": round(sum(trades), 2) if trades else 0.0,
+        "expectancy": None if count == 0 else round(sum(trades) / count, 2),
+    }
+
+
+def market_activity_attribution(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Paper gate-book results split at MA 50. Read-only.
+
+    A signal is a session row that named a ticker. A trade is a filled signal
+    with a net P&L. Win rate and expectancy use filled trades.
+    """
+    rows = _rows(
+        conn,
+        """
+        SELECT ticker, ma_score, filled, net_pnl, account_name
+        FROM paper_session_logs
+        WHERE account_name = ?
+          AND ma_score IS NOT NULL
+        """,
+        (ACCOUNT_GATE,),
+    )
+    below: list[dict[str, Any]] = []
+    at_or_above: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            score = float(row["ma_score"])
+        except (TypeError, ValueError):
+            continue
+        item = {
+            "ticker": row["ticker"],
+            "filled": bool(row["filled"]),
+            "net_pnl": row["net_pnl"],
+        }
+        if score < MA_ATTRIBUTION_SPLIT:
+            below.append(item)
+        else:
+            at_or_above.append(item)
+    return {
+        "ok": True,
+        "account_name": ACCOUNT_GATE,
+        "split": MA_ATTRIBUTION_SPLIT,
+        "below_50": _attribution_bucket(below),
+        "at_or_above_50": _attribution_bucket(at_or_above),
+        "note": (
+            "Filled paper trades on the gate book, split by the Market Activity "
+            "score stored on the session. MA below 50 versus MA at or above 50."
+        ),
+    }
+
+
 def _ticker_at_rank(scored: dict[str, dict[str, Any]], rank: int) -> str | None:
     for ticker, item in scored.items():
         try:

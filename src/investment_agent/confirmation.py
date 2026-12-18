@@ -1,8 +1,11 @@
 """Candidate Confirmation Engine — per-stock AM confirmation (Phase 1B Inc 13).
 
-Scores ranked #1–#3 against intraday proxies. Confirmation never overrides a
-NO TRADE day from Market Activity. Pass threshold: ≥75 on strong days (MA ≥70),
-≥70 on average days (MA 60–69).
+Scores ranked #1–#3 against intraday proxies. On preserve, produce, and
+hard_veto days, confirmation never overrides a NO TRADE day. Pass threshold:
+≥75 on strong days (MA ≥70), ≥70 on average days (MA 60–69).
+
+Paper context_only uses one threshold, ≥72, on the confirmation score plus
+market_context_delta. Extreme panic still blocks the day.
 
 See docs/PHASE1B_MARKET_ACTIVITY.md §3.
 """
@@ -35,11 +38,40 @@ ET = ZoneInfo("America/New_York")
 
 CONFIRMATION_PASS_MIN = 75
 CONFIRMATION_PASS_CAUTION_MIN = 70
+CONFIRMATION_CONTEXT_MIN = 72
 RANKED_CONFIRMATION_LIMIT = 3
 
 
+def _context_only(market_activity: dict | None) -> bool:
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY
+
+    if not market_activity:
+        return False
+    return str(market_activity.get("day_gate_mode") or "").lower() == DAY_GATE_CONTEXT_ONLY
+
+
+def confirmation_context_delta(market_activity: dict | None) -> float:
+    """Tape adjustment applied before the context-only threshold."""
+    from investment_agent.market_activity import market_context_delta
+
+    if not market_activity or not _context_only(market_activity):
+        return 0.0
+    if market_activity.get("market_context_delta") is not None:
+        return float(market_activity["market_context_delta"])
+    score = market_activity.get("market_context_score", market_activity.get("score"))
+    if score is None:
+        return 0.0
+    return market_context_delta(float(score))
+
+
 def confirmation_pass_threshold(market_activity: dict) -> int:
-    """Minimum confirmation score to PASS — lower bar on average market days."""
+    """Minimum confirmation score to PASS.
+
+    context_only uses one threshold of 72, judged after market_context_delta.
+    Legacy modes keep ≥75 when MA ≥70 and ≥70 when MA is below 70.
+    """
+    if _context_only(market_activity):
+        return CONFIRMATION_CONTEXT_MIN
     score = market_activity.get("score")
     if market_activity.get("band") == "average":
         return CONFIRMATION_PASS_CAUTION_MIN
@@ -278,13 +310,24 @@ def evaluate_ticker_confirmation(
         "news_catalyst": score_news_significance(conn, sym),
     }
     score, used_weights = composite_opportunity_score(factor_scores, weights=V0_ACTIVE_WEIGHTS)
-    day_allows = bool(market_activity.get("allow_trade"))
+    context_only = _context_only(market_activity)
+    delta = confirmation_context_delta(market_activity)
+    adjusted = float(score) + delta
+    if context_only:
+        from investment_agent.market_activity import blocks_new_proposals
+
+        day_allows = not blocks_new_proposals(market_activity)
+    else:
+        day_allows = bool(market_activity.get("allow_trade"))
     pass_min = confirmation_pass_threshold(market_activity)
-    passes = day_allows and score >= pass_min
+    compared = adjusted if context_only else float(score)
+    passes = day_allows and compared >= pass_min
 
     return {
         "ticker": sym,
         "score": score,
+        "context_adjusted_score": round(adjusted, 4) if context_only else score,
+        "market_context_delta": round(delta, 4) if context_only else 0.0,
         "passes": passes,
         "pass_threshold": pass_min,
         "blocked_by_day": not day_allows,
@@ -293,7 +336,15 @@ def evaluate_ticker_confirmation(
             name: round(val, 1) if val is not None else None for name, val in factor_scores.items()
         },
         "weights_used": used_weights,
-        "summary": _build_summary(sym, score, passes, day_allows, market_activity, pass_min),
+        "summary": _build_summary(
+            sym,
+            score,
+            passes,
+            day_allows,
+            market_activity,
+            pass_min,
+            adjusted=adjusted if context_only else None,
+        ),
     }
 
 
@@ -304,7 +355,17 @@ def _build_summary(
     day_allows: bool,
     market_activity: dict,
     pass_min: int,
+    *,
+    adjusted: float | None = None,
 ) -> str:
+    if _context_only(market_activity):
+        shown = score if adjusted is None else round(adjusted, 1)
+        if not day_allows:
+            reason = market_activity.get("panic_reason") or "extreme tape"
+            return f"{ticker} {shown}/100 — PANIC PAUSE ({reason})"
+        if passes:
+            return f"{ticker} {shown}/100 — PASS (context-adjusted ≥{pass_min})"
+        return f"{ticker} {shown}/100 — FAIL (context-adjusted below {pass_min})"
     if not day_allows:
         return f"{ticker} {score}/100 — day NO TRADE (confirmation pending)"
     if passes:
@@ -483,6 +544,8 @@ def confirmations_to_dict(results: list[dict]) -> list[dict]:
             "rank": item.get("rank"),
             "ticker": item.get("ticker"),
             "score": item.get("score"),
+            "context_adjusted_score": item.get("context_adjusted_score"),
+            "market_context_delta": item.get("market_context_delta"),
             "passes": item.get("passes"),
             "pass_threshold": item.get("pass_threshold"),
             "eligible": item.get("eligible"),

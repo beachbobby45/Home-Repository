@@ -522,6 +522,32 @@ main {
   color: #fcd34d;
 }
 
+.gate-badge {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+}
+
+.gate-badge.context {
+  background: rgba(59, 130, 246, 0.18);
+  color: #bfdbfe;
+}
+
+.gate-badge.panic {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+}
+
+.today-index-moves {
+  font-weight: 700;
+  margin-bottom: 0.25rem;
+}
+
 .ma-exit {
   font-size: 0.78rem;
   color: #fca5a5;

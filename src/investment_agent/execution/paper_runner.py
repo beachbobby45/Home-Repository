@@ -280,6 +280,8 @@ def _signal_from_armed_plan(
         "allow_trade": allow_trade,
         "ma_score": ma_score,
         "day_gate_mode": plan.day_gate_mode or day_gate_mode,
+        "extreme_panic_pause": plan.extreme_panic_pause,
+        "panic_reason": plan.panic_reason,
         "allocation_mode": mode_out,
         "selection": plan.selection_audit,
         "from_existing_plan": True,
@@ -357,6 +359,8 @@ def _plan_signal(
         "allow_trade": plan.get("allow_trade"),
         "ma_score": plan.get("ma_score"),
         "day_gate_mode": plan.get("day_gate_mode") or get_day_gate_mode(conn),
+        "extreme_panic_pause": plan.get("extreme_panic_pause"),
+        "panic_reason": plan.get("panic_reason"),
         "allocation_mode": plan.get("allocation_mode"),
         "selection": proposed.get("selection") or plan.get("selection_audit"),
     }
@@ -435,6 +439,43 @@ def _signal_entry_type(signal: dict[str, Any]) -> str:
     return ENTRY_TYPE_STANDARD
 
 
+def _gate_book_blocked(signal: dict[str, Any]) -> bool:
+    """Gate book skips on the legacy hard veto, or on extreme panic in context_only."""
+    from investment_agent.market_activity import blocks_new_proposals
+
+    mode = signal.get("day_gate_mode")
+    return blocks_new_proposals(
+        {
+            "day_gate_mode": mode,
+            "allow_trade": signal.get("allow_trade"),
+            "extreme_panic_pause": signal.get("extreme_panic_pause"),
+            "score": signal.get("ma_score"),
+        },
+        None if mode is None else str(mode),
+    )
+
+
+def _gate_block_detail(signal: dict[str, Any]) -> str:
+    if signal.get("extreme_panic_pause") and str(signal.get("day_gate_mode") or "") == "context_only":
+        reason = signal.get("panic_reason") or "extreme tape"
+        return f"PANIC PAUSE — {reason} — gate_approved book skips"
+    return "allow_trade=false — gate_approved book skips"
+
+
+def _opening_drive_tape_blocked(signal: dict[str, Any], as_of_et: datetime | None) -> bool:
+    from investment_agent.opening_drive import context_only_opening_drive_blocked
+
+    return context_only_opening_drive_blocked(
+        {
+            "day_gate_mode": signal.get("day_gate_mode"),
+            "allow_trade": signal.get("allow_trade"),
+            "score": signal.get("ma_score"),
+            "extreme_panic_pause": signal.get("extreme_panic_pause"),
+        },
+        as_of_et,
+    )
+
+
 def _process_arm(
     conn: sqlite3.Connection,
     *,
@@ -484,7 +525,7 @@ def _process_arm(
         upsert_session_log(conn, row)
         return {"account_name": account_name, "log": row}
 
-    if account_name == ACCOUNT_GATE and allow is False:
+    if account_name == ACCOUNT_GATE and _gate_book_blocked(signal):
         row = {
             **base,
             "status": "skipped_gate",
@@ -493,7 +534,24 @@ def _process_arm(
             "net_pnl": 0.0,
             "settled_cash_after": float(bal["settled_cash"]),
             "equity_after": float(bal["equity"]),
-            "detail": "allow_trade=false — gate_approved book skips",
+            "detail": _gate_block_detail(signal),
+        }
+        upsert_session_log(conn, row)
+        return {"account_name": account_name, "log": row}
+
+    if _opening_drive_tape_blocked(signal, as_of_et):
+        row = {
+            **base,
+            "status": "skipped_gate",
+            "scenario": "gate_blocked",
+            "filled": False,
+            "net_pnl": 0.0,
+            "settled_cash_after": float(bal["settled_cash"]),
+            "equity_after": float(bal["equity"]),
+            "detail": (
+                f"opening drive requires MA ≥45 "
+                f"(MA {signal.get('ma_score')})"
+            ),
         }
         upsert_session_log(conn, row)
         return {"account_name": account_name, "log": row}

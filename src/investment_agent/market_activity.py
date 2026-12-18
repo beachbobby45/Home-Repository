@@ -90,6 +90,14 @@ FLIP_EXIT_MIN = 45
 # Live MA allow_trade was ~1/30 at prior floors; Sep Mac avg ~49–51.
 # Entry at MA ≥50 without bull gate. Preserve mode still uses TRADE_MIN 60 + bull.
 PRODUCE_TRADE_MIN = 50
+# Context-only tape weight: ±6 points, centered at MA 50 (~12% of a 0–100 score).
+MARKET_CONTEXT_DELTA_MAX = 6.0
+MARKET_CONTEXT_CENTER = 50.0
+# Extreme-panic floor. Still pauses new longs in context_only.
+EXTREME_PANIC_SCORE = 25.0
+EXTREME_PANIC_SPY_PCT = -2.5
+# Opening Drive stays stricter than the 10:00–14:30 context-only window.
+OPENING_DRIVE_CONTEXT_MIN = 45.0
 
 MACRO_POSITIVE = re.compile(
     r"\b(rate cut|cuts rates|dovish|soft landing|beat estimates|gdp growth)\b",
@@ -192,16 +200,159 @@ def authorize_trade(
     bull_gate_ok: bool,
     day_gate_mode: str,
 ) -> bool:
-    """Effective day authorization.
+    """Legacy hard-veto telemetry. This is the stored ``allow_trade`` flag.
 
-    preserve — band.allow_trade (score ≥60) AND bull gate (SPY 20d > 0)
-    produce  — score ≥ PRODUCE_TRADE_MIN (50); bull gate not required
+    preserve / hard_veto — band.allow_trade (score ≥60) AND bull gate (SPY 20d > 0)
+    produce              — score ≥ PRODUCE_TRADE_MIN (50); bull gate not required
+    context_only         — same boolean as produce, so Legacy Produce and
+                           shadow_compare stay comparable. It does not hard-block
+                           new proposals; see ``blocks_new_proposals``.
     """
-    from investment_agent.account import DAY_GATE_PRODUCE
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY, DAY_GATE_PRODUCE
 
-    if day_gate_mode == DAY_GATE_PRODUCE:
+    if day_gate_mode in (DAY_GATE_PRODUCE, DAY_GATE_CONTEXT_ONLY):
         return int(score) >= PRODUCE_TRADE_MIN
     return bool(band.allow_trade and bull_gate_ok)
+
+
+def market_context_delta(score: float) -> float:
+    """Bounded tape adjustment centered at MA 50.
+
+    ``((score - 50) / 50) * 6``, clamped to ±6.0.
+    """
+    raw = ((float(score) - MARKET_CONTEXT_CENTER) / MARKET_CONTEXT_CENTER) * MARKET_CONTEXT_DELTA_MAX
+    return max(-MARKET_CONTEXT_DELTA_MAX, min(MARKET_CONTEXT_DELTA_MAX, raw))
+
+
+def extreme_panic_state(
+    score: float | None,
+    spy_intraday_pct: float | None,
+) -> tuple[bool, str | None]:
+    """Pause new longs when MA < 25 or SPY intraday is at or below -2.5%."""
+    reasons: list[str] = []
+    if score is not None and float(score) < EXTREME_PANIC_SCORE:
+        reasons.append(f"Market Activity {float(score):.0f} < {EXTREME_PANIC_SCORE:.0f}")
+    if spy_intraday_pct is not None and float(spy_intraday_pct) <= EXTREME_PANIC_SPY_PCT:
+        reasons.append(
+            f"SPY intraday {float(spy_intraday_pct):+.2f}% ≤ {EXTREME_PANIC_SPY_PCT:.1f}%"
+        )
+    if not reasons:
+        return False, None
+    return True, "; ".join(reasons)
+
+
+def blocks_new_proposals(market_activity: dict | None, mode: str | None = None) -> bool:
+    """True when Market Activity should refuse a new proposal.
+
+    preserve, produce, and hard_veto keep the legacy hard veto (``allow_trade``
+    is false). context_only does not, except the extreme-panic floor.
+    A missing mode stays on the hard veto so older callers keep blocking.
+    """
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY
+
+    ma = market_activity or {}
+    resolved = (mode if mode is not None else ma.get("day_gate_mode") or "")
+    resolved = str(resolved).lower().strip()
+    if resolved != DAY_GATE_CONTEXT_ONLY:
+        return not bool(ma.get("allow_trade"))
+    if ma.get("extreme_panic_pause") is not None:
+        return bool(ma.get("extreme_panic_pause"))
+    spy = None
+    changes = ma.get("index_changes") or {}
+    if isinstance(changes, dict) and changes.get("SPY") is not None:
+        spy = changes.get("SPY")
+    panic, _reason = extreme_panic_state(ma.get("score"), spy)
+    return panic
+
+
+def index_intraday_moves(conn: sqlite3.Connection) -> dict[str, float]:
+    """Latest stored SPY, DIA, and QQQ intraday percent changes. Read-only."""
+    moves: dict[str, float] = {}
+    for sym in REGIME_SYMBOLS:
+        try:
+            row = conn.execute(
+                """
+                SELECT price, open, prev_close
+                FROM quotes
+                WHERE ticker = ?
+                ORDER BY captured_at DESC
+                LIMIT 1
+                """,
+                (sym,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if not row or row["price"] is None:
+            continue
+        moves[sym] = round(
+            intraday_change_pct(float(row["price"]), row["open"], row["prev_close"]),
+            3,
+        )
+    return moves
+
+
+def market_context_snapshot(conn: sqlite3.Connection) -> dict:
+    """Latest stored score, context delta, and index moves. Does not rescore."""
+    from investment_agent.account import get_day_gate_mode
+
+    mode = get_day_gate_mode(conn)
+    moves = index_intraday_moves(conn)
+    score: int | None = None
+    band: str | None = None
+    try:
+        row = conn.execute(
+            """
+            SELECT score, band
+            FROM market_activity_evaluations
+            ORDER BY captured_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if row is not None:
+        score = int(row["score"])
+        band = row["band"]
+    delta = None if score is None else round(market_context_delta(score), 4)
+    spy = moves.get("SPY")
+    panic, reason = extreme_panic_state(score, spy)
+    if score is None and spy is None:
+        panic, reason = False, None
+    return {
+        "day_gate_mode": mode,
+        "market_context_score": score,
+        "market_context_band": band,
+        "market_context_delta": delta,
+        "extreme_panic_pause": panic,
+        "panic_reason": reason,
+        "index_moves": moves,
+    }
+
+
+def format_context_adjustment(raw_score: float | None, context: dict | None) -> str:
+    """One sentence for a candidate card or the CIO summary."""
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY
+
+    ctx = context or {}
+    if ctx.get("extreme_panic_pause"):
+        return f"PANIC PAUSE — {ctx.get('panic_reason') or 'extreme tape'}."
+    if ctx.get("day_gate_mode") != DAY_GATE_CONTEXT_ONLY:
+        return ""
+    delta = ctx.get("market_context_delta")
+    score = ctx.get("market_context_score")
+    if delta is None or score is None:
+        return ""
+    band = ctx.get("market_context_band") or "n/a"
+    if raw_score is None:
+        return (
+            f"Market context {float(delta):+.1f} pts (MA {score}, {band}). "
+            "Tape is context, not a hard block."
+        )
+    adjusted = float(raw_score) + float(delta)
+    return (
+        f"Raw score {float(raw_score):.1f}. Market context {float(delta):+.1f} pts "
+        f"(MA {score}, {band}). Context-adjusted {adjusted:.1f}."
+    )
 
 
 def score_market_direction(index_changes: dict[str, float]) -> float | None:
@@ -1067,7 +1218,7 @@ def evaluate_market_activity(
     persist: bool = False,
 ) -> dict:
     """Compute market activity score, band, and trade authorization for the session."""
-    from investment_agent.account import DAY_GATE_PRESERVE, DAY_GATE_PRODUCE, get_day_gate_mode
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY, DAY_GATE_PRODUCE, get_day_gate_mode
 
     dt = when or now_et()
     session_date = today_et_str(dt)
@@ -1117,6 +1268,9 @@ def evaluate_market_activity(
         bull_gate_ok=bull_gate_ok,
         day_gate_mode=day_gate_mode,
     )
+    context_delta = round(market_context_delta(score), 4)
+    spy_intraday = index_changes.get(SPY_BENCHMARK)
+    extreme_panic, panic_reason = extreme_panic_state(score, spy_intraday)
 
     exit_alert = False
     flip_reason: str | None = None
@@ -1139,6 +1293,9 @@ def evaluate_market_activity(
         index_changes,
         day_gate_mode=day_gate_mode,
         allow_trade=allow_trade,
+        extreme_panic=extreme_panic,
+        panic_reason=panic_reason,
+        context_delta=context_delta,
     )
     component_detail = {
         "market_breadth": breadth,
@@ -1181,6 +1338,11 @@ def evaluate_market_activity(
         "allow_trade": allow_trade,
         "preserve_allow_trade": preserve_allow_trade,
         "day_gate_mode": day_gate_mode,
+        "market_context_delta": context_delta,
+        "market_context_score": score,
+        "market_context_band": band.key,
+        "extreme_panic_pause": extreme_panic,
+        "panic_reason": panic_reason,
         "produce_trade_min": PRODUCE_TRADE_MIN,
         "trade_min": TRADE_MIN,
         "bull_gate_ok": bull_gate_ok,
@@ -1204,6 +1366,7 @@ def evaluate_market_activity(
         "summary": summary,
         "authoritative": _authoritative_read(snapshot_slot, dt),
         "produce_active": day_gate_mode == DAY_GATE_PRODUCE,
+        "context_only": day_gate_mode == DAY_GATE_CONTEXT_ONLY,
     }
 
 
@@ -1216,8 +1379,11 @@ def _build_summary(
     *,
     day_gate_mode: str = "preserve",
     allow_trade: bool | None = None,
+    extreme_panic: bool = False,
+    panic_reason: str | None = None,
+    context_delta: float | None = None,
 ) -> str:
-    from investment_agent.account import DAY_GATE_PRODUCE
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY, DAY_GATE_PRODUCE
 
     parts = [f"Market Activity {score}/100 — {band.label}"]
     if index_changes:
@@ -1234,6 +1400,16 @@ def _build_summary(
             day_gate_mode=day_gate_mode,
         )
     )
+    if day_gate_mode == DAY_GATE_CONTEXT_ONLY:
+        if extreme_panic:
+            parts.append(f"PANIC PAUSE — {panic_reason or 'extreme tape'}")
+        else:
+            delta = 0.0 if context_delta is None else float(context_delta)
+            parts.append(
+                f"CONTEXT ONLY — tape adjusts confirmation by {delta:+.1f} pts"
+            )
+        parts.append("Legacy produce: pass" if effective_allow else "Legacy produce: blocked")
+        return " · ".join(parts)
     if day_gate_mode == DAY_GATE_PRODUCE:
         if effective_allow:
             parts.append(
@@ -1348,9 +1524,15 @@ def market_activity_to_dict(result: dict) -> dict:
         "allow_trade": result["allow_trade"],
         "preserve_allow_trade": result.get("preserve_allow_trade"),
         "day_gate_mode": result.get("day_gate_mode", "preserve"),
+        "market_context_delta": result.get("market_context_delta"),
+        "market_context_score": result.get("market_context_score", result.get("score")),
+        "market_context_band": result.get("market_context_band", result.get("band")),
+        "extreme_panic_pause": bool(result.get("extreme_panic_pause", False)),
+        "panic_reason": result.get("panic_reason"),
         "produce_trade_min": result.get("produce_trade_min", PRODUCE_TRADE_MIN),
         "trade_min": result.get("trade_min", TRADE_MIN),
         "produce_active": result.get("produce_active", False),
+        "context_only": bool(result.get("context_only", False)),
         "bull_gate_ok": result["bull_gate_ok"],
         "spy_20d_return_pct": result.get("spy_20d_return_pct"),
         "index_changes": result.get("index_changes") or {},

@@ -77,6 +77,7 @@
         </header>
         <div class="today-verdict">
           <div class="verdict-badge" id="today-badge">—</div>
+          <span class="gate-badge" id="today-gate-badge" hidden></span>
           <p class="today-reason" id="today-reason">Loading…</p>
         </div>
         <div class="today-ma" id="today-market"></div>
@@ -483,6 +484,16 @@
         </div>
       </section>
 
+      <section class="view-section" id="ma-attribution-section">
+        <header class="view-head">
+          <h2>Market Activity attribution</h2>
+          <p class="brief">Paper trades and signals taken when Market Activity was below 50, versus at or above 50.</p>
+        </header>
+        <div class="card readout-card">
+          <div id="ma-attribution-body" class="readout-body">Loading…</div>
+        </div>
+      </section>
+
       <section class="view-section" id="walkforward-section">
         <header class="view-head">
           <h2>Walk-forward replay</h2>
@@ -820,16 +831,19 @@
           </div>
           <div class="journal-mode-row">
             <label for="day-gate-mode">Day gate</label>
-            <select id="day-gate-mode" title="Preserve = MA≥60 + bull gate. Produce = MA≥50, bull gate soft (v1 paper calibration).">
-              <option value="preserve">PRESERVE (strict)</option>
+            <select id="day-gate-mode" title="Context only is the paper default. Preserve and produce keep the hard veto.">
+              <option value="context_only">CONTEXT ONLY (paper default)</option>
               <option value="produce">PRODUCE (MA≥50)</option>
+              <option value="preserve">PRESERVE (strict)</option>
+              <option value="hard_veto">HARD VETO (MA≥60 + bull)</option>
             </select>
             <button class="btn secondary btn-sm" type="button" id="save-day-gate-mode">Save</button>
             <span class="brief" id="day-gate-mode-status"></span>
           </div>
           <p class="brief" id="day-gate-mode-help">
-            Preserve: trade only when Market Activity ≥60 and SPY 20d &gt; 0.
-            Produce: v1 paper calibration — entries allowed when MA ≥50; confirmation on #1 still required; bull gate not required.
+            Context only (paper default): Market Activity adjusts confirmation by ±6 points. It does not hard-block a name that clears confirmation, except an extreme-panic pause (MA &lt; 25 or SPY intraday ≤ −2.5%). Opening Drive still needs MA ≥ 45.
+            Preserve and hard veto: MA ≥60 and SPY 20d &gt; 0.
+            Produce: entries only when MA ≥50.
           </p>
           <div class="journal-day-log-actions">
             <span class="brief journal-day-log-label">Daily attendance:</span>
@@ -1490,6 +1504,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         v.classList.toggle("active", v.id === "view-" + view);
       });
       if (view === "account") loadRobinhoodMirror();
+      if (view === "review") loadMaAttribution();
     }
 
     function initPlanLinks() {
@@ -1700,12 +1715,20 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       }
       const score = ma.score ?? 0;
       const produce = ma.day_gate_mode === "produce" || ma.produce_active;
+      const contextOnly = ma.day_gate_mode === "context_only" || ma.context_only;
+      const panic = !!ma.extreme_panic_pause;
       const produceMin = ma.produce_trade_min ?? 50;
       const tradeMin = ma.trade_min ?? 60;
-      const cls = !ma.allow_trade ? "no-trade" : score >= 70 ? "trade-ok" : "trade-caution";
+      const cls = panic ? "no-trade" : contextOnly ? "trade-caution" : (!ma.allow_trade ? "no-trade" : score >= 70 ? "trade-ok" : "trade-caution");
       const band = ma.band_label || ma.band || "—";
       let gateNote;
-      if (!ma.allow_trade) {
+      if (contextOnly && panic) {
+        gateNote = ` · PANIC PAUSE`;
+      } else if (contextOnly) {
+        const delta = ma.market_context_delta;
+        const signed = delta == null ? "" : ` ${Number(delta) >= 0 ? "+" : ""}${Number(delta).toFixed(1)} pts`;
+        gateNote = ` · context${signed}`;
+      } else if (!ma.allow_trade) {
         gateNote = produce
           ? ` · NO TRADE (need ≥${produceMin} in PRODUCE)`
           : ` · NO TRADE (<${tradeMin} or bull gate off)`;
@@ -1714,9 +1737,12 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       } else {
         gateNote = score >= 70 ? " · GO day (≥70)" : ` · CAUTION day (${tradeMin}–69, confirm ≥70)`;
       }
-      const modeChip = produce
+      const legacy = ma.allow_trade ? "Pass" : "Blocked";
+      const modeChip = contextOnly
+        ? `<span class="gate-badge ${panic ? "panic" : "context"}">${panic ? "PANIC PAUSE" : "CONTEXT ONLY"}</span><span class="ma-bull">Legacy Produce: ${legacy}</span>`
+        : produce
         ? `<span class="ma-bull">Day gate: PRODUCE</span>`
-        : `<span class="ma-bull">Day gate: PRESERVE</span>`;
+        : `<span class="ma-bull">Day gate: ${ma.day_gate_mode === "hard_veto" ? "HARD VETO" : "PRESERVE"}</span>`;
       const bull = ma.bull_gate_ok === false
         ? `<span class="ma-bull off">Bull gate ${produce ? "soft" : "off"}${ma.spy_20d_return_pct != null ? ` (SPY 20d ${Number(ma.spy_20d_return_pct).toFixed(2)}%)` : ""}</span>`
         : "";
@@ -2327,8 +2353,28 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         : "";
       const breadth = panel.breadth_summary ? escText(panel.breadth_summary) : "Breadth: n/a";
       const vwap = panel.vwap_summary ? escText(panel.vwap_summary) : "VWAP: n/a";
+      const moves = panel.index_moves || {};
+      const moveText = ["SPY", "DIA", "QQQ"].map((sym) => {
+        const value = moves[sym];
+        return value == null ? `${sym} n/a` : `${sym} ${Number(value) >= 0 ? "+" : ""}${Number(value).toFixed(2)}%`;
+      }).join(" · ");
+      const band = panel.band ? ` · ${escText(panel.band)}` : "";
+      const scoreLine = panel.gate_score == null ? "" : `<div class="today-index-moves">Market Activity ${panel.gate_score}/100${band}</div>`;
+      const badge = panel.gate_badge
+        ? `<span class="gate-badge ${panel.extreme_panic_pause ? "panic" : "context"}">${escText(panel.gate_badge)}</span>`
+        : "";
+      const legacy = panel.legacy_produce
+        ? `<span class="ma-bull">Legacy Produce: ${escText(panel.legacy_produce)}</span>`
+        : "";
+      const delta = panel.market_context_delta == null
+        ? ""
+        : `<div class="brief">Context ${Number(panel.market_context_delta) >= 0 ? "+" : ""}${Number(panel.market_context_delta).toFixed(1)} pts</div>`;
       el.innerHTML = `
         ${read}
+        <div class="today-index-moves">${escText(moveText)}</div>
+        ${scoreLine}
+        <div>${badge} ${legacy}</div>
+        ${delta}
         <div class="ma-score-pair">
           <span>Gate score (6 parts): <strong>${v0}</strong></span>
           <span>Full score (8 parts, shadow): <strong>${full}</strong></span>
@@ -2347,6 +2393,14 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       const go = data.verdict === "GO";
       badge.textContent = data.verdict || "—";
       badge.className = "verdict-badge " + (go ? "go" : "no_go");
+      const gateBadge = document.getElementById("today-gate-badge");
+      const gate = data.trade_day || {};
+      if (gateBadge) {
+        const label = gate.gate_badge || "";
+        gateBadge.hidden = !label;
+        gateBadge.textContent = label;
+        gateBadge.className = "gate-badge " + (gate.extreme_panic_pause ? "panic" : "context");
+      }
       reason.textContent = data.reason || "";
       renderTodayMarket(data.market_activity_panel);
       if (asof) {
@@ -2415,6 +2469,41 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
           warn.hidden = false;
           warn.textContent = err.message || "Freshness check failed";
         }
+      }
+    }
+
+    function renderMaBucket(title, bucket) {
+      const row = bucket || {};
+      const trades = row.count ?? 0;
+      const signals = row.signals ?? 0;
+      const rate = row.win_rate == null ? "—" : `${(Number(row.win_rate) * 100).toFixed(1)}%`;
+      const expect = row.expectancy == null ? "—" : moneySigned(row.expectancy);
+      const tradeWord = trades === 1 ? "trade" : "trades";
+      const signalWord = signals === 1 ? "signal" : "signals";
+      return `<div class="auto-pnl-item"><span class="status-label">${title}</span><strong>${trades} ${tradeWord}</strong><span class="brief">${signals} ${signalWord} · win ${rate} · net ${moneySigned(row.net_pnl)} · expectancy ${expect}</span></div>`;
+    }
+
+    function renderMaAttribution(data) {
+      const body = document.getElementById("ma-attribution-body");
+      if (!body) return;
+      if (!data) {
+        body.textContent = "No attribution yet.";
+        return;
+      }
+      body.innerHTML = `
+        <div class="auto-pnl-strip readout-strip">
+          ${renderMaBucket("MA &lt; 50", data.below_50)}
+          ${renderMaBucket("MA ≥ 50", data.at_or_above_50)}
+        </div>
+        <p class="brief readout-note">${escText(data.note || "")}</p>`;
+    }
+
+    async function loadMaAttribution() {
+      try {
+        renderMaAttribution(await api("/api/review/ma-attribution"));
+      } catch (err) {
+        const body = document.getElementById("ma-attribution-body");
+        if (body) body.textContent = err.message || "Attribution failed";
       }
     }
 
@@ -2702,7 +2791,12 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
     function updateDayGateBanner(mode, tradingMode) {
       const banner = document.getElementById("day-gate-banner");
       if (!banner) return;
-      if (mode === "produce") {
+      if (mode === "context_only") {
+        banner.hidden = false;
+        banner.className = "banner paper app-banner-compact";
+        banner.textContent =
+          "CONTEXT ONLY — Market Activity adjusts confirmation by ±6 points and does not hard-block, except a panic pause (MA < 25 or SPY ≤ −2.5%). Opening Drive still needs MA ≥ 45.";
+      } else if (mode === "produce") {
         banner.hidden = false;
         banner.className = "banner caution-day app-banner-compact";
         const liveNote =
@@ -2797,7 +2891,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         updateDayGateBanner(s.day_gate_mode || "produce", s.trading_mode || "paper");
         document.getElementById("trading-mode").value = s.trading_mode || "paper";
         const dayGateSelect = document.getElementById("day-gate-mode");
-        if (dayGateSelect) dayGateSelect.value = s.day_gate_mode || "produce";
+        if (dayGateSelect) dayGateSelect.value = s.day_gate_mode || "context_only";
         document.getElementById("goal-pct").textContent = fmtPct(s.goal_pct);
         document.getElementById("goal-bar").style.width = Math.min(100, s.goal_pct) + "%";
         document.getElementById("goal-label").textContent =
@@ -4224,6 +4318,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         loadHistorical(),
         loadDailyClose(),
         loadLearning(),
+        loadMaAttribution(),
         loadWalkforward(),
         loadAlerts(),
         loadQueue(),
@@ -4696,11 +4791,14 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
           method: "PUT",
           body: JSON.stringify({ mode }),
         });
-        status.textContent =
-          r.mode === "produce"
-            ? `PRODUCE saved (MA ≥${r.produce_trade_min}).`
-            : `PRESERVE saved (MA ≥${r.trade_min} + bull gate).`;
-        toast(r.mode === "produce" ? "PRODUCE day gate enabled" : "PRESERVE day gate enabled");
+        const saved = {
+          context_only: "CONTEXT ONLY saved. Tape is context, except the panic pause.",
+          produce: `PRODUCE saved (MA ≥${r.produce_trade_min}).`,
+          hard_veto: `HARD VETO saved (MA ≥${r.trade_min} + bull gate).`,
+          preserve: `PRESERVE saved (MA ≥${r.trade_min} + bull gate).`,
+        };
+        status.textContent = saved[r.mode] || `Day gate saved (${r.mode}).`;
+        toast(status.textContent);
         await refreshAll();
       } catch (e) {
         if (status) status.textContent = "";
