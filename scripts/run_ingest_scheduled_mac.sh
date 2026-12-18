@@ -59,6 +59,13 @@ case "$MODE" in
         echo "ERROR: scheduled overnight funnel exited $funnel_rc"
         FAILED=1
       fi
+      echo "── scheduled mtf shadow ──"
+      mtf_rc=0
+      PYTHONNOUSERSITE=1 "$PY" "$ROOT/scripts/run_mtf_shadow.py" || mtf_rc=$?
+      if [[ "$mtf_rc" -ne 0 ]]; then
+        echo "ERROR: scheduled mtf shadow exited $mtf_rc"
+        FAILED=1
+      fi
       echo "── scheduled daily close ──"
       close_rc=0
       "$PY" "$ROOT/scripts/run_daily_close.py" --daily || close_rc=$?

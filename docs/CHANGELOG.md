@@ -2,6 +2,17 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.44 — MTF screener and E4 shadow
+
+- The overnight rank can now be checked on five timeframes at once: 5-minute (at least 4 of the last 5 sessions), 1-hour (at least 7 of the last 10), 1-day (at least 70% of the last 14), 1-month (at least 65% of the last 21, and the window range is at least 3%), and 3-month (at least 60% of the last 63, and the window range is at least 3%). A session swing is `(high - low) / low * 100`. The Stage 0 upper cap stays 5.0% on the 20-day average daily range, so a 6%–10% name does not outrank the 3%–5% band. The composite score is 45% consistency, 30% Stage 0 liquidity and price quality, and 25% rolling counterfactual edge. A name with no edge history scores a neutral 50 on that piece.
+- `SCREENER_MODE` defaults to `mtf_shadow`. The 14-day screener and the morning paper book stay on the existing shortlist. `mtf_primary` is the explicit cutover and is not the default. The shadow split keeps a Deep 10 and a Light 20, and Bob's Special Watch stays pinned.
+- The rolling watchlist records `active_top10`, near-misses at ranks 11–35, the candidate pool, pinned Special Watch names, and retired names. A promotion or retirement is a `pending` suggestion after 3 qualifying or failing sessions and a 10–15 session path-order comparison. Approve and Dismiss are the only way the approved Top-10 changes.
+- After the close, the counterfactual engine replays the active names and the 25 near-misses on 1-minute bars when those bars exist, and otherwise on 5-minute bars. A fill still has to happen by 12:30 ET, from a bar that opens above the limit. A bar that touches the stop and the target is a stop. Those rows stay in `near_miss_counterfactuals` and do not move the gate or all-signals books.
+- `e4_trend_shadow` is a third paper book. Its universe is the top 5 names from the capped screener. From 10:00 to 12:30 ET it buys the next 5-minute open after a stock is green on the day, above a rising session VWAP, has printed one or two red 5-minute pullback bars, and then prints a green bar that closes above the prior red bar's high. The stop is 1.00% and the target is 1.50%. Whole shares are `min(int(notional / entry), int(50 / (entry - stop)))`. It allows 2 trades a day and 2 open positions, starts at $15,000, and flattens at 15:55 ET. Slippage is 1.5 bps per side. The Ops and Review tabs show its fills, win rate, profit factor, drawdown, and principal curve next to the other two books.
+- Blind intraday promotion of ranks 3 and 4, and Case C chasing, are not in this release.
+
+The gate and all-signals books are unchanged: profit target 1.50%, stop 0.75%, stop-risk cap $50, minimum reward-to-risk 1.5, max positions 2, and the 2% / 5% / 10% drawdown limits, PDT guard, and kill switch. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1. E4 uses its own 1.00% / 1.50% geometry and the same $50 stop-risk cap.
+
 ## 0.9.43 — Pullback from above
 
 - Honest paper fills (`simulate_round_trip_5m`, the paper worker, and the walk-forward replay) were buying a falling knife. A limit buy filled whenever a 5-minute bar's low reached the limit. After a crash between 09:30 and 10:00 ET, the 10:00 bar opened already below the buy and the stop, so `low <= buy` was automatic. The fill then gap-stopped at that open, about -$190 to -$260 on a size that was supposed to risk at most $50.

@@ -144,6 +144,26 @@
         <div class="auto-pnl-item"><span class="status-label">Shadow #3</span><strong id="shadow-rank-3">—</strong></div>
       </section>
 
+      <section class="card" id="e4-ops-panel">
+        <header class="panel-head">
+          <h2>E4 Higher-Low Trend shadow</h2>
+          <p class="brief">Paper book only. Green breather on the capped 3%–5% top 5. It does not change the gate or all-signals books.</p>
+        </header>
+        <div class="auto-pnl-strip">
+          <div class="auto-pnl-item"><span class="status-label">E4 equity</span><strong id="e4-equity">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Win rate</span><strong id="e4-win-rate">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Profit factor</span><strong id="e4-profit-factor">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Drawdown</span><strong id="e4-drawdown">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Trades</span><strong id="e4-trades">—</strong></div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Date</th><th>Ticker</th><th>Exit</th><th>Shares</th><th>Net</th></tr></thead>
+            <tbody id="e4-ops-body"><tr><td colspan="5" class="empty">No E4 fills yet.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="card readout-card" id="honest-vs-stored-ops">
         <header class="panel-head">
           <h2>Honest vs stored</h2>
@@ -360,6 +380,25 @@
         </div>
       </section>
 
+      <section class="view-section" id="mtf-screen-section">
+        <header class="view-head">
+          <h2>Multi-timeframe 3%–5% screen</h2>
+          <p class="brief">Shadow ranking beside the 14-day screener. Deep 10 and Light 20. Special Watch stays pinned. No automatic swaps.</p>
+        </header>
+        <div class="card">
+          <div id="mtf-screen-meta" class="brief">Loading…</div>
+          <div id="mtf-tier-pills" class="mtf-tier-row"></div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr>
+                <th>#</th><th>Ticker</th><th>Score</th><th>5m</th><th>1h</th><th>1d</th><th>1mo</th><th>3mo</th><th>Tier</th>
+              </tr></thead>
+              <tbody id="mtf-score-body"><tr><td colspan="9" class="empty">MTF scores appear after the after-close shadow run.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <section class="view-section">
         <header class="view-head">
           <h2>Ranked universe</h2>
@@ -481,6 +520,38 @@
             </table>
           </div>
           <div id="close-journal" class="brief" style="margin-top:1rem"></div>
+        </div>
+      </section>
+
+      <section class="view-section" id="watchlist-suggestions-section">
+        <header class="view-head">
+          <h2>Pending watchlist suggestions</h2>
+          <p class="brief">Promotion and retirement wait here. Approve or Dismiss is required. Nothing swaps by itself.</p>
+        </header>
+        <div class="card">
+          <div id="watchlist-suggestions-meta" class="brief">Loading…</div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Ticker</th><th>Action</th><th>Evidence</th><th></th></tr></thead>
+              <tbody id="watchlist-suggestions-body"><tr><td colspan="4" class="empty">No pending suggestions.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="view-section" id="e4-review-section">
+        <header class="view-head">
+          <h2>E4 principal curve</h2>
+          <p class="brief">Higher-Low Trend paper shadow, starting at $15,000. Shown next to the gate and all-signals books, in its own ledger.</p>
+        </header>
+        <div class="card">
+          <div id="e4-review-summary" class="brief">Loading…</div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Session</th><th>Net</th><th>Equity</th></tr></thead>
+              <tbody id="e4-curve-body"><tr><td colspan="3" class="empty">No E4 curve yet.</td></tr></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
@@ -1504,7 +1575,12 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         v.classList.toggle("active", v.id === "view-" + view);
       });
       if (view === "account") loadRobinhoodMirror();
-      if (view === "review") loadMaAttribution();
+      if (view === "screen") loadMtfScreen();
+      if (view === "review") {
+        loadMaAttribution();
+        loadWatchlistSuggestions();
+        loadE4Review();
+      }
     }
 
     function initPlanLinks() {
@@ -2092,6 +2168,166 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       setTxt("auto-lvl-shares", shares != null ? String(shares) : "—");
 
       syncStopProcessUi(!!paper?.kill_switch_active);
+      renderE4Book(paper?.e4_trend_shadow);
+    }
+
+    function escText(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[ch]));
+    }
+
+    function renderE4Book(report) {
+      const equity = report?.equity;
+      const win = report?.win_rate;
+      const pf = report?.profit_factor;
+      const dd = report?.max_drawdown_pct;
+      const setTxt = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = v;
+      };
+      setTxt("e4-equity", equity != null ? `$${fmt(equity)}` : "—");
+      setTxt("e4-win-rate", win == null ? "—" : `${(Number(win) * 100).toFixed(1)}%`);
+      setTxt("e4-profit-factor", pf == null ? "—" : Number(pf).toFixed(2));
+      setTxt("e4-drawdown", dd == null ? "—" : `${Number(dd).toFixed(2)}%`);
+      setTxt("e4-trades", report?.trades != null ? String(report.trades) : "—");
+      const body = document.getElementById("e4-ops-body");
+      const recent = report?.recent_trades || [];
+      if (body) {
+        body.innerHTML = recent.length
+          ? recent.slice().reverse().map((row) => `
+            <tr>
+              <td>${escText(row.session_date_et)}</td>
+              <td>${escText(row.ticker)}</td>
+              <td>${escText(row.exit_reason)}</td>
+              <td>${escText(row.shares)}</td>
+              <td>${row.net_pnl == null ? "—" : `$${fmt(row.net_pnl)}`}</td>
+            </tr>`).join("")
+          : '<tr><td colspan="5" class="empty">No E4 fills yet.</td></tr>';
+      }
+      const summary = document.getElementById("e4-review-summary");
+      if (summary) {
+        summary.textContent = report
+          ? `E4 equity $${fmt(equity)} · win rate ${win == null ? "—" : (Number(win) * 100).toFixed(1) + "%"} · profit factor ${pf == null ? "—" : Number(pf).toFixed(2)} · max drawdown ${dd == null ? "—" : Number(dd).toFixed(2) + "%"}`
+          : "E4 shadow has not run.";
+      }
+      const curveBody = document.getElementById("e4-curve-body");
+      const curve = (report?.curve || []).filter((point) => point.label !== "start");
+      if (curveBody) {
+        curveBody.innerHTML = curve.length
+          ? curve.map((point) => `
+            <tr>
+              <td>${escText(point.label)}</td>
+              <td>${point.net_pnl == null ? "—" : `$${fmt(point.net_pnl)}`}</td>
+              <td>$${fmt(point.equity)}</td>
+            </tr>`).join("")
+          : '<tr><td colspan="3" class="empty">No E4 curve yet.</td></tr>';
+      }
+    }
+
+    function mtfBadge(frame) {
+      if (!frame) return '<span class="mtf-badge">—</span>';
+      const cls = frame.passed ? "pass" : "fail";
+      const label = frame.passed ? "pass" : "fail";
+      return `<span class="mtf-badge ${cls}">${label}</span>`;
+    }
+
+    async function loadMtfScreen() {
+      const meta = document.getElementById("mtf-screen-meta");
+      const pills = document.getElementById("mtf-tier-pills");
+      const body = document.getElementById("mtf-score-body");
+      if (!body) return;
+      try {
+        const data = await api("/api/screener/mtf");
+        if (meta) {
+          meta.textContent = `Mode ${data.screener_mode || "mtf_shadow"} · pending suggestions ${data.pending_suggestions_count || 0} · E4 universe ${(data.e4_universe || []).join(", ") || "—"}`;
+        }
+        if (pills) {
+          const deep = (data.deep_tier_top10 || []).map((t) => `<span class="tier-pill deep">Deep ${escText(t)}</span>`);
+          const light = (data.light_tier_20 || []).map((t) => `<span class="tier-pill light">Light ${escText(t)}</span>`);
+          const pinned = (data.pinned_special_watch || []).map((t) => `<span class="tier-pill pinned">Pinned ${escText(t)}</span>`);
+          pills.innerHTML = deep.concat(light, pinned).join("") || '<span class="brief">No MTF tiers yet.</span>';
+        }
+        const scores = data.mtf_scores || [];
+        const deepSet = new Set(data.deep_tier_top10 || []);
+        const lightSet = new Set(data.light_tier_20 || []);
+        body.innerHTML = scores.length
+          ? scores.map((row) => {
+            const tf = row.timeframes || {};
+            const tier = deepSet.has(row.ticker) ? "Deep" : lightSet.has(row.ticker) ? "Light" : "Pool";
+            return `<tr>
+              <td>${escText(row.rank)}</td>
+              <td>${escText(row.ticker)}</td>
+              <td>${row.mtf_score == null ? "—" : Number(row.mtf_score).toFixed(1)}</td>
+              <td>${mtfBadge(tf["5m"])}</td>
+              <td>${mtfBadge(tf["1h"])}</td>
+              <td>${mtfBadge(tf["1d"])}</td>
+              <td>${mtfBadge(tf["1mo"])}</td>
+              <td>${mtfBadge(tf["3mo"])}</td>
+              <td>${tier}</td>
+            </tr>`;
+          }).join("")
+          : '<tr><td colspan="9" class="empty">MTF scores appear after the after-close shadow run.</td></tr>';
+      } catch (err) {
+        if (meta) meta.textContent = err.message || "MTF screen unavailable";
+      }
+    }
+
+    async function loadWatchlistSuggestions() {
+      const meta = document.getElementById("watchlist-suggestions-meta");
+      const body = document.getElementById("watchlist-suggestions-body");
+      if (!body) return;
+      try {
+        const data = await api("/api/watchlist/suggestions?status=pending");
+        const rows = data.suggestions || [];
+        if (meta) meta.textContent = `${rows.length} pending · auto-swap off`;
+        body.innerHTML = rows.length
+          ? rows.map((row) => {
+            const evidence = row.evidence || {};
+            const bits = [
+              evidence.consecutive_pass != null ? `${evidence.consecutive_pass} passes` : "",
+              evidence.consecutive_fail != null ? `${evidence.consecutive_fail} fails` : "",
+              evidence.expectancy != null ? `expectancy $${fmt(evidence.expectancy)}` : "",
+              evidence.bottom_active ? `vs ${evidence.bottom_active}` : "",
+            ].filter(Boolean).join(" · ");
+            return `<tr>
+              <td>${escText(row.ticker)}</td>
+              <td>${escText(row.action)}</td>
+              <td>${escText(bits || "—")}</td>
+              <td>
+                <button type="button" class="btn btn-sm suggestion-approve" data-id="${escText(row.id)}">Approve</button>
+                <button type="button" class="btn btn-sm secondary suggestion-dismiss" data-id="${escText(row.id)}">Dismiss</button>
+              </td>
+            </tr>`;
+          }).join("")
+          : '<tr><td colspan="4" class="empty">No pending suggestions.</td></tr>';
+        body.querySelectorAll(".suggestion-approve").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            await api(`/api/watchlist/suggestions/${btn.dataset.id}/approve`, { method: "POST" });
+            toast("Suggestion approved");
+            await loadWatchlistSuggestions();
+            await loadMtfScreen();
+          });
+        });
+        body.querySelectorAll(".suggestion-dismiss").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            await api(`/api/watchlist/suggestions/${btn.dataset.id}/dismiss`, { method: "POST" });
+            toast("Suggestion dismissed");
+            await loadWatchlistSuggestions();
+          });
+        });
+      } catch (err) {
+        if (meta) meta.textContent = err.message || "Suggestions unavailable";
+      }
+    }
+
+    async function loadE4Review() {
+      try {
+        const report = await api("/api/paper/e4");
+        renderE4Book(report);
+      } catch (_err) {
+        /* paper status also renders this panel */
+      }
     }
 
     function renderPaperTransactions(sessions) {
@@ -4324,6 +4560,9 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         loadQueue(),
         loadJournal(),
         loadOperatorDayLog(),
+        loadMtfScreen(),
+        loadWatchlistSuggestions(),
+        loadE4Review(),
       ]);
     }
 

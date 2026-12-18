@@ -908,6 +908,13 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
         from investment_agent.execution.ops_audit import OPS_AUDIT_SQL
 
         conn.executescript(OPS_AUDIT_SQL)
+    from investment_agent.rolling_watchlist import ensure_watchlist_schema
+    from investment_agent.counterfactual_near_miss import ensure_counterfactual_schema
+    from investment_agent.e4_trend_shadow import ensure_e4_schema
+
+    ensure_watchlist_schema(conn)
+    ensure_counterfactual_schema(conn)
+    ensure_e4_schema(conn)
     tables = {
         row[0]
         for row in conn.execute(

@@ -1018,6 +1018,101 @@ def api_plan_paper_end_2026(conn=Depends(_db)) -> dict[str, Any]:
     return paper_end_2026(conn)
 
 
+@app.get("/api/screener/mtf")
+def api_screener_mtf(conn=Depends(_db)) -> dict[str, Any]:
+    """Capped multi-timeframe shadow ranking. Read-only."""
+    from investment_agent.mtf_screener import resolve_screener_mode
+    from investment_agent.overnight_funnel import load_overnight_handoff
+    from investment_agent.rolling_watchlist import STATUS_PENDING, list_suggestions, list_watchlist
+
+    handoff = load_overnight_handoff(conn) or {}
+    pending = list_suggestions(conn, status=STATUS_PENDING)
+    return {
+        "ok": True,
+        "screener_mode": handoff.get("screener_mode") or resolve_screener_mode(),
+        "mtf_scores": handoff.get("mtf_scores") or [],
+        "deep_tier_top10": handoff.get("deep_tier_top10") or [],
+        "light_tier_20": handoff.get("light_tier_20") or [],
+        "near_miss_tickers": handoff.get("near_miss_tickers") or [],
+        "pinned_special_watch": handoff.get("pinned_special_watch") or [],
+        "e4_universe": handoff.get("e4_universe") or [],
+        "pending_suggestions_count": len(pending),
+        "watchlist": list_watchlist(conn),
+    }
+
+
+@app.get("/api/watchlist/rolling")
+def api_watchlist_rolling(conn=Depends(_db)) -> dict[str, Any]:
+    from investment_agent.rolling_watchlist import list_watchlist
+
+    rows = list_watchlist(conn)
+    return {"ok": True, "count": len(rows), "rows": rows, "auto_swap": False}
+
+
+@app.get("/api/watchlist/suggestions")
+def api_watchlist_suggestions(status: str | None = "pending", conn=Depends(_db)) -> dict[str, Any]:
+    from investment_agent.rolling_watchlist import list_suggestions
+
+    rows = list_suggestions(conn, status=None if status in (None, "", "all") else status)
+    return {"ok": True, "count": len(rows), "suggestions": rows, "auto_swap": False}
+
+
+@app.post("/api/watchlist/suggestions/{suggestion_id}/approve")
+def api_watchlist_suggestion_approve(
+    suggestion_id: int,
+    conn=Depends(_db),
+    _: None = Depends(_require_api_key),
+) -> dict[str, Any]:
+    from investment_agent.rolling_watchlist import approve_watchlist_suggestion
+
+    result = approve_watchlist_suggestion(conn, suggestion_id)
+    if not result.get("ok") and result.get("error") == "not_found":
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+    conn.commit()
+    return result
+
+
+@app.post("/api/watchlist/suggestions/{suggestion_id}/dismiss")
+def api_watchlist_suggestion_dismiss(
+    suggestion_id: int,
+    conn=Depends(_db),
+    _: None = Depends(_require_api_key),
+) -> dict[str, Any]:
+    from investment_agent.rolling_watchlist import dismiss_watchlist_suggestion
+
+    result = dismiss_watchlist_suggestion(conn, suggestion_id)
+    if not result.get("ok") and result.get("error") == "not_found":
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+    conn.commit()
+    return result
+
+
+@app.get("/api/paper/e4")
+def api_paper_e4(conn=Depends(_db)) -> dict[str, Any]:
+    """E4 Higher-Low Trend paper shadow. Does not read the other books' P&L into this curve."""
+    from investment_agent.e4_trend_shadow import e4_report
+
+    return e4_report(conn)
+
+
+@app.post("/api/paper/e4/tick")
+def api_paper_e4_tick(
+    conn=Depends(_db),
+    _: None = Depends(_require_api_key),
+    session_date_et: str | None = None,
+) -> dict[str, Any]:
+    from investment_agent.e4_trend_shadow import run_e4_trend_shadow_for_session
+    from investment_agent.trading_day import today_et_str
+
+    result = run_e4_trend_shadow_for_session(
+        conn,
+        session_date_et=session_date_et or today_et_str(),
+        force_complete=True,
+    )
+    conn.commit()
+    return result
+
+
 @app.get("/api/paper/sessions")
 def api_paper_sessions(
     account: str | None = None,

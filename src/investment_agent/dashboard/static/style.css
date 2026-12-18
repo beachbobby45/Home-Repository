@@ -777,6 +777,28 @@ main {
   font-size: 1rem;
 }
 
+.mtf-tier-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0.75rem 0;
+}
+
+.tier-pill,
+.mtf-badge {
+  display: inline-block;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.tier-pill.deep { background: rgba(34, 197, 94, 0.18); }
+.tier-pill.light { background: rgba(56, 189, 248, 0.16); }
+.tier-pill.pinned { background: rgba(245, 158, 11, 0.18); }
+.mtf-badge.pass { background: rgba(34, 197, 94, 0.18); }
+.mtf-badge.fail { background: rgba(239, 68, 68, 0.18); }
+
 .special-watch-add {
   display: flex;
   flex-wrap: wrap;
