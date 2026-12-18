@@ -79,6 +79,12 @@ def _today_et() -> str:
     return datetime.now(ET).date().isoformat()
 
 
+def _screener_mode() -> str:
+    from investment_agent.mtf_screener import resolve_screener_mode
+
+    return resolve_screener_mode()
+
+
 def load_special_watch_tickers(
     conn: sqlite3.Connection,
     *,
@@ -541,6 +547,7 @@ def run_overnight_funnel(
             "(preserve ≥60 + SPY 20d > 0, produce ≥50, flip floor 45)."
         ),
         "shortlist": shortlist,
+        "screener_mode": _screener_mode(),
         "research_top": [
             {
                 "ticker": r["ticker"],
@@ -664,6 +671,17 @@ def morning_assessment_tickers(
         if t not in seen and t not in REGIME_ONLY_TICKERS:
             seen.add(t)
             ordered.append(t)
+    # mtf_primary is an explicit cutover. The default mtf_shadow keeps this
+    # legacy order so the live paper book is unchanged.
+    if (handoff or {}).get("screener_mode") == "mtf_primary":
+        deep = [
+            str(ticker).upper()
+            for ticker in (handoff or {}).get("deep_tier_top10") or []
+            if ticker
+        ]
+        if deep:
+            rest = [ticker for ticker in ordered if ticker not in set(deep)]
+            ordered = [ticker for ticker in deep if ticker not in REGIME_ONLY_TICKERS] + rest
     return {
         "tickers": ordered,
         "special_watch_preset": special_watch_preset,

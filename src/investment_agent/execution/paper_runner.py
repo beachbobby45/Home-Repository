@@ -905,6 +905,42 @@ def finalize_stuck_session_logs(
     }
 
 
+def _run_e4_shadow(
+    conn: sqlite3.Connection,
+    *,
+    session_date_et: str,
+    as_of_et: datetime,
+    force_complete: bool,
+) -> dict[str, Any]:
+    """Isolated E4 paper shadow. A failure here does not change the other books."""
+    try:
+        from investment_agent.e4_trend_shadow import run_e4_trend_shadow_for_session
+
+        return run_e4_trend_shadow_for_session(
+            conn,
+            session_date_et=session_date_et,
+            as_of_et=as_of_et,
+            force_complete=force_complete,
+        )
+    except Exception as exc:  # noqa: BLE001 — shadow must not break the live paper tick
+        return {
+            "ok": False,
+            "skipped": True,
+            "reason": "e4_shadow_failed",
+            "detail": type(exc).__name__,
+            "account": "e4_trend_shadow",
+        }
+
+
+def _e4_status(conn: sqlite3.Connection) -> dict[str, Any]:
+    try:
+        from investment_agent.e4_trend_shadow import e4_report
+
+        return e4_report(conn)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "account": "e4_trend_shadow", "detail": type(exc).__name__}
+
+
 def run_paper_tick(
     conn: sqlite3.Connection,
     *,
@@ -1155,6 +1191,12 @@ def run_paper_tick(
         "shadow_ranks": shadow,
         "second_leg": second_leg,
         "stuck_rows": _sweep_stuck(),
+        "e4_trend_shadow": _run_e4_shadow(
+            conn,
+            session_date_et=day,
+            as_of_et=as_of,
+            force_complete=force_complete,
+        ),
     }
 
 
@@ -1180,4 +1222,5 @@ def paper_status_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         "scoreboard": paper_scoreboard(conn),
         "shadow_ranks": shadow_rank_report(conn),
         "kill_switch_active": is_kill_switch_active(conn),
+        "e4_trend_shadow": _e4_status(conn),
     }
