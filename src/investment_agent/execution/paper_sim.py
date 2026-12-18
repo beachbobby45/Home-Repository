@@ -49,6 +49,11 @@ HONEST_FILL_POLICY = (
     "Standard entries fill only inside ENTRY_WINDOW_ET (10:00–14:30 ET) and "
     "still cancel at the 12:30 ET limit deadline. Opening Drive is a separate "
     "entry type and may fill only from 9:35 until 9:46 ET. "
+    "A limit buy fills only when the bar opens strictly above the limit and "
+    "then reaches it. A bar that opens at or below the limit is not a fill "
+    "(falling knife / gap-through), including a 10:00 ET bar that is already "
+    "through the buy and the stop. A later bar that opens back above the limit "
+    "and pulls back through it before the deadline can still fill. "
     "When the fill's 5-minute bar also touches the target, the print order is "
     "unknowable: use 1-minute bars if they were supplied; otherwise a stop touch "
     "(alone or with the target) is stop-first, and a target-only touch is not a "
@@ -95,11 +100,50 @@ def _bar_time_et(bar: dict) -> datetime | None:
     return dt.astimezone(ET)
 
 
-def _entry_hit(bar: dict, buy: float, mode: FillMode) -> bool:
+def _opens_above_limit(bar: dict, limit_px: float) -> bool:
+    """True when this bar's open is strictly above the resting limit."""
+    return float(bar["open"]) > float(limit_px)
+
+
+def _price_reaches_limit(bar: dict, buy: float, mode: FillMode) -> bool:
+    """Touch: low at or through the limit. Trade-through: low strictly through."""
     low = float(bar["low"])
     if mode == FILL_MODE_TRADE_THROUGH:
         return low < buy
     return low <= buy
+
+
+def _entry_hit(
+    bar: dict,
+    buy: float,
+    mode: FillMode,
+    *,
+    require_from_above: bool = True,
+) -> bool:
+    """Limit pullback: the bar must open above the limit, then reach it.
+
+    A bar that opens at or below the buy has already gapped through the
+    resting limit. Filling it buys a falling knife (and, when that open is
+    also through the stop, the honest sim gap-stops far past the planned
+    risk). Touch and trade-through both use this guard. A later bar that
+    opens back above the limit and pulls back through it can still fill.
+
+    ``require_from_above=False`` is the pre-honesty touch used by the legacy
+    walk so old fills can be resimulated. Honest entries, including the
+    1-minute walk, keep the default.
+    """
+    if require_from_above and not _opens_above_limit(bar, buy):
+        return False
+    return _price_reaches_limit(bar, buy, mode)
+
+
+_OPEN_THROUGH_NOTE = "skipped a bar that opened at or below the limit"
+
+
+def _with_open_through_note(detail: str, opened_through: bool) -> str:
+    if not opened_through:
+        return detail
+    return f"{detail}; {_OPEN_THROUGH_NOTE}"
 
 
 def _stop_hit(bar: dict, stop: float, mode: FillMode) -> bool:
@@ -456,7 +500,11 @@ def _simulate_legacy_round_trip(
     as_of_et: datetime | None = None,
     fill_mode: str | None = None,
 ) -> dict[str, Any]:
-    """Pre-honesty walk. Do not add the entry window, slippage, or fee model here."""
+    """Pre-honesty walk. Do not add the entry window, slippage, or fee model here.
+
+    Fills use ``_entry_hit(..., require_from_above=False)`` so a bar that
+    already opened through the limit still counts, matching old bookings.
+    """
     mode = resolve_fill_mode(fill_mode)
     if not day_bars:
         if as_of_et is not None:
@@ -511,7 +559,7 @@ def _simulate_legacy_round_trip(
             continue
         if t.time() > LIMIT_FILL_DEADLINE:
             break
-        if _entry_hit(bar, buy, mode):
+        if _entry_hit(bar, buy, mode, require_from_above=False):
             fill_bar = bar
             fill_ts = t.isoformat()
             break
@@ -707,6 +755,7 @@ def _simulate_honest_round_trip(
 
     fill_bar = None
     fill_ts = None
+    opened_through = False
     for bar in bars:
         t = _bar_time_et(bar)
         if t is None:
@@ -719,6 +768,8 @@ def _simulate_honest_round_trip(
             fill_bar = bar
             fill_ts = t.isoformat()
             break
+        if _price_reaches_limit(bar, buy, mode) and not _opens_above_limit(bar, buy):
+            opened_through = True
 
     verb = "traded through" if mode == FILL_MODE_TRADE_THROUGH else "touched"
     if fill_bar is None:
@@ -732,7 +783,10 @@ def _simulate_honest_round_trip(
                     "net_pnl": None,
                     "complete": False,
                     "fill_mode": mode,
-                    "detail": f"Limit ${buy:.2f} not {verb} yet ({label})",
+                    "detail": _with_open_through_note(
+                        f"Limit ${buy:.2f} not {verb} yet ({label})",
+                        opened_through,
+                    ),
                 }
             )
         scenario = (
@@ -747,7 +801,10 @@ def _simulate_honest_round_trip(
                 "net_pnl": 0.0,
                 "complete": True,
                 "fill_mode": mode,
-                "detail": f"Limit ${buy:.2f} not {verb} during {label} ({mode})",
+                "detail": _with_open_through_note(
+                    f"Limit ${buy:.2f} not {verb} during {label} ({mode})",
+                    opened_through,
+                ),
             }
         )
 

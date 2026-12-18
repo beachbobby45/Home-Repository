@@ -2,6 +2,14 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.43 — Pullback from above
+
+- Honest paper fills (`simulate_round_trip_5m`, the paper worker, and the walk-forward replay) were buying a falling knife. A limit buy filled whenever a 5-minute bar's low reached the limit. After a crash between 09:30 and 10:00 ET, the 10:00 bar opened already below the buy and the stop, so `low <= buy` was automatic. The fill then gap-stopped at that open, about -$190 to -$260 on a size that was supposed to risk at most $50.
+- A honest limit buy now fills only when the bar opens strictly above the limit and then reaches it. Touch mode is still `low <= limit`. Trade-through is still `low < limit`. A bar that opens at or below the limit is skipped, in the standard 10:00–12:30 ET window and in Opening Drive (09:35–09:46 ET). If price later trades back above the limit, a bar that opens above it and pulls back through it by 12:30 ET can still fill. 1-minute bars use the same open-above check. A 5-minute bar that itself opens above the limit and then trades through the stop still fills, and that stop is the planned stop.
+- `rules="legacy"` does not use this guard, so rescore can still show the old booking. Legacy still has no entry window, no slippage, and the old same-bar target win.
+
+The profit target stays 1.50%, the stop stays 0.75%, the stop-risk cap stays $50, minimum reward-to-risk stays 1.5, max positions stay 2, and the 2% / 5% / 10% drawdown limits, PDT guard, and kill switch are unchanged. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1. Slippage stays 1.5 bps per side.
+
 ## 0.9.42 — Market activity context
 
 - Paper mode's day gate now defaults to `DAY_GATE_MODE=context_only`. Market Activity is a bounded tape adjustment, `clamp(((score - 50) / 50) * 6, -6, 6)`, added to the confirmation score. One confirmation threshold applies after that adjustment: 72. A name that clears confirmation and tradability is not hard-blocked because the tape is soft.
