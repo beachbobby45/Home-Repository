@@ -16,6 +16,10 @@ Paper results are only useful if a win could have happened in that order. The de
 
 `ENTRY_WINDOW_ET` is `10:00–14:30`. Standard entries fill only inside that window, and the pullback limit still cancels at 12:30 ET. Opening Drive is not folded into that window. Pass `entry_type="opening_drive"` (or set `opening_drive_eligible` on the paper signal) to allow a fill from 9:35 until 9:46 ET only.
 
+## Pullback from above
+
+A limit buy is a pullback. The fill bar has to open strictly above the limit and then reach it (`low <= limit` in touch mode, `low < limit` in trade-through). A bar that opens at or below the limit is skipped. That includes the 10:00 ET bar when the stock has already fallen through the buy and the stop between 09:30 and 10:00. Skipping it is what keeps a paper fill from buying a falling knife and gap-stopping past the $50 stop-risk cap. If a later bar opens back above the limit and pulls back through it by 12:30 ET, that bar can still fill. Opening Drive uses the same open-above-limit check inside 09:35–09:46 ET. `rules="legacy"` does not use this guard, so old fills can be resimulated the way they were booked. It still has no entry window, no slippage, and the old same-bar target win.
+
 ## Costs
 
 Stops that open through the stop price fill at that open. Every fill then pays 1.5 bps of adverse slippage (the midpoint of 1–2 bps), rounded to the worse cent. Sell fees are the Robinhood regulatory schedule in `finance.py` (SEC, FINRA TAF from 2027-01-01, CAT). Nothing here changes the 1.50% target, the 0.75% stop, or the $50 stop-risk cap.

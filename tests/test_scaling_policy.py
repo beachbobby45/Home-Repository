@@ -69,7 +69,9 @@ class ScalingPolicyTests(unittest.TestCase):
         bars = [
             {
                 "ts": f"{day}T10:00:00-04:00",
-                "open": 100,
+                # AAA's limit is 100. A fill has to open above that limit;
+                # the wick to 49 is what the stop-cap assertion is about.
+                "open": 100.2,
                 "high": 100.4,
                 "low": 49.0,
                 "close": 99.5,
