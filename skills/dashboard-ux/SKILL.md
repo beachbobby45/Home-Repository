@@ -54,7 +54,7 @@ python3 -m pytest tests/test_dashboard.py tests/test_dashboard_integration.py -q
 - Weekly progress in status bar: `n of 3 · $X / $tier`.
 - Market Activity breakdown panel (with n/a labels).
 - Confirmation chips on #1–#3 (Inc 13).
-- Proposal generate blocked when Market Activity = NO TRADE.
+- Proposal generate blocked when Market Activity = NO TRADE, except paper `context_only` (v0.9.42), which shows a CONTEXT ONLY or PANIC PAUSE badge and a Review-tab split of results at MA 50.
 
 ## Run locally
 

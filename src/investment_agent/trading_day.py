@@ -1002,8 +1002,10 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         evaluate_session_confirmations,
         produce_ma_open,
     )
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY
     from investment_agent.market_activity import (
         GO_SESSION_MIN,
+        blocks_new_proposals,
         evaluate_market_activity,
         market_activity_to_dict,
     )
@@ -1013,6 +1015,8 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     )
 
     market_activity = market_activity_to_dict(evaluate_market_activity(conn, when=now, persist=False))
+    market_blocks = blocks_new_proposals(market_activity)
+    context_only = market_activity.get("day_gate_mode") == DAY_GATE_CONTEXT_ONLY
     confirmations = confirmations_to_dict(
         evaluate_session_confirmations(
             conn,
@@ -1023,8 +1027,8 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     )
 
     confirmation_filter = None
-    produce_open = produce_ma_open(market_activity)
-    if market_activity.get("allow_trade"):
+    produce_open = produce_ma_open(market_activity) or (context_only and not market_blocks)
+    if not market_blocks:
         conf_map = {item["ticker"]: item for item in confirmations}
         market_band = market_activity.get("band")
 
@@ -1191,23 +1195,33 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
 
     ma_summary = market_activity.get("summary") or "Market Activity pending"
     ma_score = int(market_activity.get("score") or 0)
-    if not market_activity.get("allow_trade"):
+    if market_blocks:
+        panic = bool(market_activity.get("extreme_panic_pause"))
+        block_label = "PANIC PAUSE" if panic else "NO TRADE"
         add_check(
             "Market Activity",
             False,
-            f"{ma_score}/100 — {market_activity.get('band_label', 'blocked')} · NO TRADE",
+            f"{ma_score}/100 — {market_activity.get('band_label', 'blocked')} · {block_label}",
             blocking=phase == "trade_window",
         )
         if phase == "trade_window" and verdict in ("GO", "CAUTION"):
             verdict = "NO_GO"
-            headline = "DO NOT TRADE TODAY"
-            detail = ma_summary
+            headline = "PANIC PAUSE — no new longs" if panic else "DO NOT TRADE TODAY"
+            detail = market_activity.get("panic_reason") or ma_summary
         elif phase in ("opening_wait", "pre_market"):
             detail = f"{detail} · Preliminary: {ma_summary}"
             if phase == "opening_wait" and opening_drive and opening_drive.get("eligible_early_entry"):
                 verdict = "WAIT"
                 headline = "Opening period — day blocked"
                 opening_drive = {**opening_drive, "eligible_early_entry": False}
+    elif context_only:
+        delta = market_activity.get("market_context_delta")
+        delta_txt = "n/a" if delta is None else f"{float(delta):+.1f} pts"
+        add_check(
+            "Market Activity",
+            True,
+            f"{ma_score}/100 — context only ({delta_txt})",
+        )
     else:
         ma_ok_msg = f"{ma_score}/100 — {market_activity.get('band_label', 'ok')} · entries allowed"
         if ma_score < GO_SESSION_MIN:
@@ -1229,7 +1243,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
                 f"(confirm ≥{CONFIRMATION_PASS_CAUTION_MIN} at 10:00)"
             )
 
-    if market_activity.get("allow_trade") and phase == "trade_window":
+    if not market_blocks and phase == "trade_window":
         confirmed = [c for c in confirmations if c.get("passes") and c.get("eligible")]
         if pick and pick.get("ticker"):
             pick_conf = next((c for c in confirmations if c.get("ticker") == pick["ticker"]), None)
@@ -1621,8 +1635,8 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
     show_no_trade_banner = (
         phase in ("trade_window", "opening_wait", "pre_market")
         and (
-            not market_activity.get("allow_trade")
-            or headline in ("DO NOT TRADE TODAY", "No confirming setup")
+            market_blocks
+            or headline in ("DO NOT TRADE TODAY", "PANIC PAUSE — no new longs", "No confirming setup")
         )
     )
     exit_ticker = open_positions[0]["ticker"] if open_positions else None
@@ -1635,8 +1649,8 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
         "show_no_trade_banner": show_no_trade_banner,
         "no_trade_headline": "DO NOT TRADE TODAY" if show_no_trade_banner else None,
         "no_trade_detail": (
-            market_activity.get("summary")
-            if not market_activity.get("allow_trade")
+            market_activity.get("panic_reason") or market_activity.get("summary")
+            if market_blocks
             else detail
         )
         if show_no_trade_banner
@@ -1657,15 +1671,19 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
             ),
         },
         "market_activity_components": market_activity.get("components") or {},
-        "block_new_proposals": phase == "trade_window" and not market_activity.get("allow_trade"),
+        "block_new_proposals": phase == "trade_window" and market_blocks,
         "market_activity_caution": bool(
-            market_activity.get("allow_trade")
+            not context_only
+            and market_activity.get("allow_trade")
             and int(market_activity.get("score") or 0) < GO_SESSION_MIN
         ),
         "caution_headline": (
             "CAUTION — average market day"
-            if market_activity.get("allow_trade")
-            and int(market_activity.get("score") or 0) < GO_SESSION_MIN
+            if (
+                not context_only
+                and market_activity.get("allow_trade")
+                and int(market_activity.get("score") or 0) < GO_SESSION_MIN
+            )
             else None
         ),
         "opening_drive": opening_drive,
@@ -1698,7 +1716,7 @@ def build_trading_day_status(conn: sqlite3.Connection) -> dict:
             and (not weekly_target_met or exceptional.get("active"))
             and not stopped
             and portfolio_risk.verdict == "approved"
-            and market_activity.get("allow_trade")
+            and not market_blocks
             and (
                 phase == "trade_window"
                 or (

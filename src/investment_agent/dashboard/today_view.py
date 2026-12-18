@@ -14,7 +14,13 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from investment_agent.account import DAY_GATE_PRODUCE, get_day_gate_mode, latest_vix
+from investment_agent.account import (
+    DAY_GATE_CONTEXT_ONLY,
+    DAY_GATE_HARD_VETO,
+    DAY_GATE_PRODUCE,
+    get_day_gate_mode,
+    latest_vix,
+)
 from investment_agent.daily_rhythm import ingest_schedule_installed
 from investment_agent.dashboard.readouts import (
     PAPER_WINDOW_SINCE,
@@ -32,6 +38,9 @@ from investment_agent.market_activity import (
     TRADE_MIN,
     authorize_trade,
     band_for_score,
+    extreme_panic_state,
+    index_intraday_moves,
+    market_context_delta,
     market_reading_label,
     spy_20d_return_pct,
 )
@@ -536,6 +545,12 @@ def _market_panel(market: dict[str, Any] | None, *, now: datetime) -> dict[str, 
     }
 
 
+def _legacy_produce_allows(score: int | None) -> bool | None:
+    if score is None:
+        return None
+    return int(score) >= PRODUCE_TRADE_MIN
+
+
 def _verdict(
     *,
     now: datetime,
@@ -546,12 +561,25 @@ def _verdict(
     kill: bool,
     eval_day: str | None,
     reading_label: str | None = None,
+    index_moves: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    floor = PRODUCE_TRADE_MIN if mode == DAY_GATE_PRODUCE else TRADE_MIN
+    floor = PRODUCE_TRADE_MIN if mode in (DAY_GATE_PRODUCE, DAY_GATE_CONTEXT_ONLY) else TRADE_MIN
     score = None if market is None else market.get("score")
     bull = None if market is None else bool(market.get("bull_gate_ok"))
+    band_key = None if market is None else market.get("band")
+    moves = index_moves or {}
+    spy_move = moves.get("SPY")
+    delta = None if score is None else round(market_context_delta(float(score)), 4)
+    panic = False
+    panic_reason = None
+    if mode == DAY_GATE_CONTEXT_ONLY:
+        panic, panic_reason = extreme_panic_state(
+            None if score is None else float(score),
+            spy_move,
+        )
+    legacy_produce = _legacy_produce_allows(None if score is None else int(score))
     ma_allows = False
-    if score is not None:
+    if score is not None and mode != DAY_GATE_CONTEXT_ONLY:
         band = band_for_score(int(score))
         ma_allows = authorize_trade(
             score=int(score),
@@ -560,11 +588,28 @@ def _verdict(
             day_gate_mode=mode,
         )
     closed = not is_trading_day(_as_et(now, naive="et").date())
-    if closed or kill or score is None or not ma_allows:
-        verdict = "NO TRADE"
+    if mode == DAY_GATE_CONTEXT_ONLY:
+        if closed or kill or score is None or panic:
+            verdict = "NO TRADE"
+        else:
+            verdict = "GO"
+        gate_badge = "PANIC PAUSE" if panic else "CONTEXT ONLY"
     else:
-        verdict = "GO"
+        if closed or kill or score is None or not ma_allows:
+            verdict = "NO TRADE"
+        else:
+            verdict = "GO"
+        if mode == DAY_GATE_PRODUCE:
+            gate_badge = "PRODUCE"
+        elif mode == DAY_GATE_HARD_VETO:
+            gate_badge = "HARD VETO"
+        else:
+            gate_badge = "PRESERVE"
     mode_name = "produce" if mode == DAY_GATE_PRODUCE else "preserve"
+    if mode == DAY_GATE_CONTEXT_ONLY:
+        mode_name = "context"
+    elif mode == DAY_GATE_HARD_VETO:
+        mode_name = "hard veto"
     if score is None:
         ma_sentence = f"No Market Activity score is stored. The {mode_name} floor is {floor}."
     else:
@@ -575,7 +620,16 @@ def _verdict(
         )
         if reading_label:
             ma_sentence = f"{reading_label}. {ma_sentence}"
-        if mode != DAY_GATE_PRODUCE:
+        if mode == DAY_GATE_CONTEXT_ONLY:
+            legacy = "Pass" if legacy_produce else "Blocked"
+            signed = "n/a" if delta is None else f"{delta:+.1f}"
+            ma_sentence += (
+                f" Context only ({signed} pts)."
+                f" Legacy produce: {legacy}."
+            )
+            if panic and panic_reason:
+                ma_sentence += f" {panic_reason}."
+        elif mode != DAY_GATE_PRODUCE:
             ma_sentence += " Bull gate is on." if bull else " Bull gate is off."
     spy_sentence = (
         "SPY 20-day return is n/a."
@@ -602,6 +656,14 @@ def _verdict(
         "kill_switch": bool(kill),
         "market_closed": closed,
         "reading_label": reading_label,
+        "gate_badge": gate_badge,
+        "legacy_produce": None if legacy_produce is None else ("Pass" if legacy_produce else "Blocked"),
+        "market_context_delta": delta,
+        "market_context_score": None if score is None else int(score),
+        "market_context_band": band_key,
+        "extreme_panic_pause": bool(panic),
+        "panic_reason": panic_reason,
+        "index_moves": moves,
     }
 
 
@@ -661,6 +723,7 @@ def build_today_view(conn: sqlite3.Connection, *, now: datetime | None = None) -
     spy = spy_20d_return_pct(conn)
     vix = latest_vix(conn)
     kill = is_kill_switch_active(conn)
+    moves = index_intraday_moves(conn)
     panel = _market_panel(market, now=clock)
     trade_day = _verdict(
         now=clock,
@@ -671,7 +734,15 @@ def build_today_view(conn: sqlite3.Connection, *, now: datetime | None = None) -
         kill=kill,
         eval_day=day,
         reading_label=panel.get("reading_label"),
+        index_moves=moves,
     )
+    panel["index_moves"] = moves
+    panel["gate_badge"] = trade_day.get("gate_badge")
+    panel["legacy_produce"] = trade_day.get("legacy_produce")
+    panel["market_context_delta"] = trade_day.get("market_context_delta")
+    panel["band"] = None if market is None else market.get("band")
+    panel["extreme_panic_pause"] = trade_day.get("extreme_panic_pause")
+    panel["panic_reason"] = trade_day.get("panic_reason")
     levels = _levels_for_day(conn, day) if day else {}
     confirmations = _confirmation_scores(conn, day) if day else {}
     session = _session_on(conn, day) if day else None

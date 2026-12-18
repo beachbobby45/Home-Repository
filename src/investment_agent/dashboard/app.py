@@ -167,6 +167,7 @@ from investment_agent.dashboard.readouts import (
     paper_end_2026,
     random_control_strip,
     settled_cash_readout,
+    market_activity_attribution,
     top3_why,
     walkforward_report,
 )
@@ -1041,6 +1042,12 @@ def api_ops_today(conn=Depends(_db)) -> dict[str, Any]:
     return build_today_view(conn)
 
 
+@app.get("/api/review/ma-attribution")
+def api_review_ma_attribution(conn=Depends(_db)) -> dict[str, Any]:
+    """Paper results with MA below 50 versus MA at or above 50. Read-only."""
+    return market_activity_attribution(conn)
+
+
 @app.get("/api/data/freshness")
 def api_data_freshness(conn=Depends(_db)) -> dict[str, Any]:
     """Quote, metrics, screener, and version freshness. Read-only."""
@@ -1497,17 +1504,23 @@ def api_set_trading_mode(
     return {"ok": True, "mode": mode}
 
 
-@app.get("/api/settings/day-gate-mode")
-def api_get_day_gate_mode(conn=Depends(_db)) -> dict:
+def _day_gate_mode_payload(mode: str) -> dict:
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY, DAY_GATE_PRODUCE
     from investment_agent.market_activity import PRODUCE_TRADE_MIN, TRADE_MIN
 
-    mode = get_day_gate_mode(conn)
     return {
         "mode": mode,
         "trade_min": TRADE_MIN,
         "produce_trade_min": PRODUCE_TRADE_MIN,
-        "bull_gate_required": mode != "produce",
+        "bull_gate_required": mode not in (DAY_GATE_PRODUCE, DAY_GATE_CONTEXT_ONLY),
+        "context_only": mode == DAY_GATE_CONTEXT_ONLY,
     }
+
+
+@app.get("/api/settings/day-gate-mode")
+def api_get_day_gate_mode(conn=Depends(_db)) -> dict:
+    mode = get_day_gate_mode(conn)
+    return _day_gate_mode_payload(mode)
 
 
 @app.put("/api/settings/day-gate-mode")
@@ -1516,20 +1529,12 @@ def api_set_day_gate_mode(
     conn=Depends(_db),
     _: None = Depends(_require_api_key),
 ) -> dict:
-    from investment_agent.market_activity import PRODUCE_TRADE_MIN, TRADE_MIN
-
     try:
         mode = set_day_gate_mode(conn, body.mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     conn.commit()
-    return {
-        "ok": True,
-        "mode": mode,
-        "trade_min": TRADE_MIN,
-        "produce_trade_min": PRODUCE_TRADE_MIN,
-        "bull_gate_required": mode != "produce",
-    }
+    return {"ok": True, **_day_gate_mode_payload(mode)}
 
 
 @app.put("/api/settings/tax-rate")

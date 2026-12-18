@@ -9,6 +9,8 @@ description: Phase 1B Market Activity Engine — 0–100 day score, TRADE/NO TRA
 
 **Implemented (Inc 12).** Baseline scoring v0 with bull gate and flip detection.
 
+Paper `DAY_GATE_MODE=context_only` (v0.9.42) keeps the score and bands, and uses them as a ±6 point confirmation adjustment instead of a hard veto. `preserve`, `produce`, and `hard_veto` still hard-block. Extreme panic (score < 25 or SPY intraday ≤ -2.5%) still pauses new longs. Opening Drive still requires MA ≥ 45.
+
 ## When to use
 
 - Implementing day-level authorization (is today worth trading?)

@@ -32,6 +32,11 @@ class AnalysisCard:
     target_price: float
     stop_price: float
     thesis_summary: str
+    raw_score: float | None = None
+    market_context_delta: float | None = None
+    market_context_score: float | None = None
+    market_context_band: str | None = None
+    context_adjusted_score: float | None = None
 
 
 def _latest_metrics(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -60,9 +65,22 @@ def _active_queue_tickers(conn: sqlite3.Connection) -> set[str]:
     return {row["ticker"] for row in rows}
 
 
+def _row_value(row: sqlite3.Row, *keys: str) -> float | None:
+    names = set(row.keys())
+    for key in keys:
+        if key not in names or row[key] is None:
+            continue
+        try:
+            return float(row[key])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def build_analysis_card(
     row: sqlite3.Row,
     tradable_cash: float,
+    market_context: dict | None = None,
 ) -> AnalysisCard | None:
     ticker = row["ticker"]
     if ticker in REGIME_ONLY_TICKERS:
@@ -100,6 +118,15 @@ def build_analysis_card(
         else f"avg range {avg_range:.1f}% (watch ~3%)"
     )
 
+    raw_score = _row_value(row, "opportunity_score", "rank_score", "score")
+    context = market_context or {}
+    from investment_agent.market_activity import format_context_adjustment
+
+    context_line = format_context_adjustment(raw_score, context)
+    delta = context.get("market_context_delta")
+    adjusted = None
+    if raw_score is not None and delta is not None:
+        adjusted = round(raw_score + float(delta), 4)
     thesis = (
         f"{ticker}: {swing_note}. Liquidity cap ${liquidity_cap:,.0f}. "
         f"Entry ~${last_quote:.2f} → sell ${target:.2f} (+{target_pct:.2f}% / ${target_net:.0f} net/day), "
@@ -107,6 +134,8 @@ def build_analysis_card(
         f"Size ${suggested_size:,.0f} (min of cap and tradable cash). "
         f"Execute on paper or in Robinhood; log the fill in the journal."
     )
+    if context_line:
+        thesis = f"{thesis} {context_line}"
 
     return AnalysisCard(
         ticker=ticker,
@@ -118,11 +147,19 @@ def build_analysis_card(
         target_price=target,
         stop_price=round(stop, 2),
         thesis_summary=thesis,
+        raw_score=raw_score,
+        market_context_delta=None if delta is None else float(delta),
+        market_context_score=context.get("market_context_score"),
+        market_context_band=context.get("market_context_band"),
+        context_adjusted_score=adjusted,
     )
 
 
 def screen_candidates(conn: sqlite3.Connection) -> list[AnalysisCard]:
     """Return qualified tickers sorted by avg range proximity to 3%."""
+    from investment_agent.market_activity import market_context_snapshot
+
+    context = market_context_snapshot(conn)
     sweeps_row = conn.execute(
         "SELECT COALESCE(SUM(management_amount + tax_amount), 0) AS t FROM sweep_history"
     ).fetchone()
@@ -131,12 +168,37 @@ def screen_candidates(conn: sqlite3.Connection) -> list[AnalysisCard]:
 
     cards: list[AnalysisCard] = []
     for row in _latest_metrics(conn):
-        card = build_analysis_card(row, tradable)
+        card = build_analysis_card(row, tradable, market_context=context)
         if card:
             cards.append(card)
 
     cards.sort(key=lambda c: abs(c.avg_range_pct - 3.0))
     return cards
+
+
+def _queue_thesis(row: dict | sqlite3.Row, context: dict) -> str:
+    from investment_agent.market_activity import format_context_adjustment
+
+    base = ""
+    if isinstance(row, dict):
+        base = str(row.get("thesis_summary") or "")
+        raw = row.get("opportunity_score", row.get("rank_score", row.get("score")))
+    else:
+        names = set(row.keys())
+        base = str(row["thesis_summary"] or "") if "thesis_summary" in names else ""
+        raw = None
+        for key in ("opportunity_score", "rank_score", "score"):
+            if key in names and row[key] is not None:
+                raw = row[key]
+                break
+    try:
+        raw_score = None if raw is None else float(raw)
+    except (TypeError, ValueError):
+        raw_score = None
+    extra = format_context_adjustment(raw_score, context)
+    if extra and extra not in base:
+        return f"{base} {extra}".strip()
+    return base
 
 
 def sync_queue_from_screener(conn: sqlite3.Connection, *, max_items: int = 5) -> dict:
@@ -145,7 +207,10 @@ def sync_queue_from_screener(conn: sqlite3.Connection, *, max_items: int = 5) ->
     Uses 14d period rank score (not range proximity alone).
     Respects regime block (returns message, does not add when blocked).
     """
+    from investment_agent.market_activity import market_context_snapshot
+
     summary = build_dashboard_summary(conn)
+    context = market_context_snapshot(conn)
     if summary.block_new_longs:
         return {
             "ok": False,
@@ -182,7 +247,7 @@ def sync_queue_from_screener(conn: sqlite3.Connection, *, max_items: int = 5) ->
                     row.get("stop_price"),
                     row.get("avg_range_pct"),
                     row.get("liquidity_cap"),
-                    row.get("thesis_summary") or "",
+                    _queue_thesis(row, context),
                     now,
                     now,
                 ),

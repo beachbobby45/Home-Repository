@@ -372,6 +372,10 @@ def propose_armed_plan(
         day_gate_mode=get_day_gate_mode(conn),
         allow_trade=bool(ma.get("allow_trade")) if ma else status.get("allow_trade"),
         ma_score=ma.get("score"),
+        extreme_panic_pause=(
+            None if ma.get("extreme_panic_pause") is None else bool(ma.get("extreme_panic_pause"))
+        ),
+        panic_reason=ma.get("panic_reason"),
         equity_snapshot=equity,
         pdt_cap=pdt["cap"],
         pdt_used=pdt["used"],

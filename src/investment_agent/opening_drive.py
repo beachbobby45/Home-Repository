@@ -12,7 +12,7 @@ import sqlite3
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
-from investment_agent.market_activity import GO_SESSION_MIN
+from investment_agent.market_activity import OPENING_DRIVE_CONTEXT_MIN
 from investment_agent.opportunity_score import composite_opportunity_score
 from investment_agent.regime import REGIME_SYMBOLS, intraday_change_pct
 from investment_agent.tradability import (
@@ -43,6 +43,45 @@ FADE_MAX_BELOW_OPEN_PCT = 0.20
 
 def now_et() -> datetime:
     return datetime.now(ET)
+
+
+def opening_drive_day_allows(market_activity: dict | None) -> bool:
+    """Whether the opening-drive window may take a new long.
+
+    Legacy modes follow allow_trade. context_only still requires MA >= 45
+    and a tape that is not in the extreme-panic pause. The 10:00–14:30
+    window does not use this helper.
+    """
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY
+    from investment_agent.market_activity import blocks_new_proposals
+
+    ma = market_activity or {}
+    mode = str(ma.get("day_gate_mode") or "").lower()
+    if mode != DAY_GATE_CONTEXT_ONLY:
+        return bool(ma.get("allow_trade"))
+    if blocks_new_proposals(ma, mode):
+        return False
+    score = ma.get("score")
+    if score is None:
+        score = ma.get("market_context_score")
+    if score is None:
+        return False
+    return float(score) >= OPENING_DRIVE_CONTEXT_MIN
+
+
+def context_only_opening_drive_blocked(
+    market_activity: dict | None,
+    when: datetime | None,
+) -> bool:
+    """True when a context-only entry during 09:35–09:46 ET must wait."""
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY
+
+    ma = market_activity or {}
+    if str(ma.get("day_gate_mode") or "").lower() != DAY_GATE_CONTEXT_ONLY:
+        return False
+    if when is None or not opening_drive_window_active(when):
+        return False
+    return not opening_drive_day_allows(ma)
 
 
 def opening_drive_window_active(when: datetime | None = None) -> bool:
@@ -157,7 +196,7 @@ def evaluate_opening_drive(
     dt = when or now_et()
     sym = ticker.upper()
     active = opening_drive_window_active(dt)
-    day_allows = bool(market_activity.get("allow_trade"))
+    day_allows = opening_drive_day_allows(market_activity)
 
     if not quote or quote.get("price") is None:
         return _result(
@@ -211,7 +250,17 @@ def evaluate_opening_drive(
         eligible = False
     elif not day_allows:
         verdict = "blocked"
-        summary = f"{sym} {score}/100 — day NO TRADE (opening drive informational)"
+        mode = str(market_activity.get("day_gate_mode") or "").lower()
+        if mode == "context_only" and market_activity.get("extreme_panic_pause"):
+            summary = f"{sym} {score}/100 — PANIC PAUSE (opening drive paused)"
+        elif mode == "context_only":
+            ma_score = market_activity.get("score")
+            summary = (
+                f"{sym} {score}/100 — opening drive needs MA ≥"
+                f"{OPENING_DRIVE_CONTEXT_MIN:.0f} (MA {ma_score})"
+            )
+        else:
+            summary = f"{sym} {score}/100 — day NO TRADE (opening drive informational)"
         eligible = False
     elif score >= OPENING_DRIVE_PASS_MIN:
         verdict = "pass"
