@@ -6,7 +6,7 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Investment Agent</title>
-  <link rel="stylesheet" href="/static/style.css?v=0.9.13" />
+  <link rel="stylesheet" href="/static/style.css?v={{ app_version }}" />
 </head>
 <body>
   <header class="app-header">
@@ -31,6 +31,13 @@
       <span class="brief" id="api-key-status"></span>
     </div>
     {% endif %}
+    <div id="data-freshness" class="freshness-bar" role="status" aria-live="polite">
+      <span class="freshness-item"><span class="status-label">Quotes</span> <span id="fresh-quotes">—</span></span>
+      <span class="freshness-item"><span class="status-label">Metrics</span> <span id="fresh-metrics">—</span></span>
+      <span class="freshness-item"><span class="status-label">Screener</span> <span id="fresh-screener">—</span></span>
+      <span class="freshness-item"><span class="status-label">Version</span> <span id="fresh-version">—</span></span>
+      <p class="freshness-warning" id="fresh-warning" hidden></p>
+    </div>
   </header>
 
   <div id="trading-mode-banner" class="banner paper app-banner-compact">Loading trading mode…</div>
@@ -63,6 +70,38 @@
     <!-- ═══ OPS — automation-first primary view ═══ -->
     <div id="view-trade" class="app-view active">
 
+      <section class="card today-panel" id="today-panel">
+        <header class="panel-head">
+          <h2>Today</h2>
+          <p class="brief" id="today-asof">Loading…</p>
+        </header>
+        <div class="today-verdict">
+          <div class="verdict-badge" id="today-badge">—</div>
+          <span class="gate-badge" id="today-gate-badge" hidden></span>
+          <span class="knife-pill" id="skipped-falling-knife" hidden title="The pullback-from-above guard protected the $50 stop-risk cap by skipping a fill that opened below the limit buy.">Skipped falling knife</span>
+          <p class="today-reason" id="today-reason">Loading…</p>
+          <p class="brief knife-note" id="skipped-falling-knife-note" hidden></p>
+        </div>
+        <div class="today-ma" id="today-market"></div>
+        <div class="table-wrap">
+          <table class="data-table" id="today-picks">
+            <thead><tr>
+              <th>#</th><th>Ticker</th><th>Opportunity</th><th>Confirm</th>
+              <th>Entry</th><th>Target</th><th>Stop</th><th>Shares</th><th>Why</th>
+            </tr></thead>
+            <tbody id="today-picks-body"><tr><td colspan="9" class="empty">Loading…</td></tr></tbody>
+          </table>
+        </div>
+        <div class="auto-pnl-strip readout-strip" id="today-facts">
+          <div class="auto-pnl-item"><span class="status-label">Settled cash</span><strong id="today-settled">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Next T+1</span><strong id="today-release">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Today P&amp;L</span><strong id="today-pnl">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">This week</span><strong id="today-week">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Fills vs 50</span><strong id="today-fills">—</strong></div>
+        </div>
+        <p class="brief readout-note" id="today-honest"></p>
+      </section>
+
       <header class="trade-page-head auto-ops-head">
         <div>
           <h2 class="trade-page-title">Automation ops</h2>
@@ -92,11 +131,63 @@
       </section>
 
       <section class="card auto-pnl-strip" id="auto-pnl-strip">
-        <div class="auto-pnl-item"><span class="status-label">Gate book</span><strong id="paper-gate-equity">$5,000</strong></div>
-        <div class="auto-pnl-item"><span class="status-label">All-signals book</span><strong id="paper-all-equity">$5,000</strong></div>
+        <div class="auto-pnl-item"><span class="status-label">Gate book</span><strong id="paper-gate-equity">$15,000</strong></div>
+        <div class="auto-pnl-item"><span class="status-label">All-signals book</span><strong id="paper-all-equity">$15,000</strong></div>
         <div class="auto-pnl-item"><span class="status-label">Today (gate)</span><strong id="paper-today-net">$0</strong></div>
         <div class="auto-pnl-item"><span class="status-label">Window fills</span><strong id="paper-window-fills">0</strong></div>
         <div class="auto-pnl-item"><span class="status-label">Scoreboard</span><strong id="paper-pass-flag">Not yet</strong></div>
+        <div class="auto-pnl-item"><span class="status-label">Go-live</span><strong id="go-live-flag">Not yet</strong></div>
+        <div class="auto-pnl-item"><span class="status-label">Fills</span><strong id="go-live-fills">0/50</strong></div>
+      </section>
+
+      <section class="card auto-pnl-strip" id="shadow-rank-strip">
+        <div class="auto-pnl-item"><span class="status-label">Shadow #1</span><strong id="shadow-rank-1">—</strong></div>
+        <div class="auto-pnl-item"><span class="status-label">Shadow #2</span><strong id="shadow-rank-2">—</strong></div>
+        <div class="auto-pnl-item"><span class="status-label">Shadow #3</span><strong id="shadow-rank-3">—</strong></div>
+      </section>
+
+      <section class="card" id="e4-ops-panel">
+        <header class="panel-head">
+          <h2>E4 Higher-Low Trend shadow</h2>
+          <p class="brief">Paper book only. Green breather on the capped 3%–5% top 5. It does not change the gate or all-signals books.</p>
+        </header>
+        <div class="auto-pnl-strip">
+          <div class="auto-pnl-item"><span class="status-label">E4 equity</span><strong id="e4-equity">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Win rate</span><strong id="e4-win-rate">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Profit factor</span><strong id="e4-profit-factor">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Drawdown</span><strong id="e4-drawdown">—</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Trades</span><strong id="e4-trades">—</strong></div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Date</th><th>Ticker</th><th>Exit</th><th>Shares</th><th>Net</th></tr></thead>
+            <tbody id="e4-ops-body"><tr><td colspan="5" class="empty">No E4 fills yet.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card readout-card" id="honest-vs-stored-ops">
+        <header class="panel-head">
+          <h2>Honest vs stored</h2>
+          <p class="brief">Stored paper P&amp;L includes untrusted same-bar wins.</p>
+        </header>
+        <div class="readout-body">Loading…</div>
+      </section>
+
+      <section class="card readout-card" id="top3-why-panel">
+        <header class="panel-head">
+          <h2>Why these three</h2>
+          <p class="brief">Stored scores and gates. A day-blocked book stays visible.</p>
+        </header>
+        <div class="readout-body">Loading…</div>
+      </section>
+
+      <section class="card readout-card" id="random-control-strip">
+        <header class="panel-head">
+          <h2>Strategy vs random control</h2>
+          <p class="brief">Stored bootstrap. No-fills are not counted as $0.</p>
+        </header>
+        <div class="readout-body">Loading…</div>
       </section>
 
       <section class="card" id="paper-tx-panel">
@@ -107,9 +198,9 @@
         <div class="table-wrap">
           <table class="data-table" id="paper-tx-table">
             <thead><tr>
-              <th>Date</th><th>Book</th><th>Ticker</th><th>Status</th><th>Exit</th><th>Net</th><th>Detail</th>
+              <th>Date</th><th>Book</th><th>Ticker</th><th>Status</th><th>Exit</th><th>Why no fill</th><th>Net</th><th>Detail</th>
             </tr></thead>
-            <tbody id="paper-tx-body"><tr><td colspan="7" class="empty">No paper sessions yet — first trading day is Mon Oct 20.</td></tr></tbody>
+            <tbody id="paper-tx-body"><tr><td colspan="8" class="empty">No paper sessions yet — first trading day is Mon Oct 20.</td></tr></tbody>
           </table>
         </div>
       </section>
@@ -291,6 +382,25 @@
         </div>
       </section>
 
+      <section class="view-section" id="mtf-screen-section">
+        <header class="view-head">
+          <h2>Multi-timeframe 3%–5% screen</h2>
+          <p class="brief">Shadow ranking beside the 14-day screener. Deep 10 and Light 20. Special Watch stays pinned. No automatic swaps.</p>
+        </header>
+        <div class="card">
+          <div id="mtf-screen-meta" class="brief">Loading…</div>
+          <div id="mtf-tier-pills" class="mtf-tier-row"></div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr>
+                <th>#</th><th>Ticker</th><th>Score</th><th>5m</th><th>1h</th><th>1d</th><th>1mo</th><th>3mo</th><th>Tier</th>
+              </tr></thead>
+              <tbody id="mtf-score-body"><tr><td colspan="9" class="empty">MTF scores appear after the after-close shadow run.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <section class="view-section">
         <header class="view-head">
           <h2>Ranked universe</h2>
@@ -303,6 +413,9 @@
             <div class="screener-actions-grid screener-actions-compact">
               <div class="screener-action-item" data-action="sp500">
                 <button class="btn secondary btn-sm" id="load-sp500">Load S&amp;P 500</button>
+              </div>
+              <div class="screener-action-item" data-action="r1000">
+                <button class="btn secondary btn-sm" id="load-r1000">Load R1000</button>
               </div>
               <div class="screener-action-item" data-action="datacenter_us">
                 <button class="btn secondary btn-sm" id="load-datacenter-us">DC US watch</button>
@@ -386,6 +499,16 @@
 
     <!-- ═══ REVIEW ═══ -->
     <div id="view-review" class="app-view">
+      <section class="view-section" id="review-scoreboard-section">
+        <header class="view-head">
+          <h2>Three-book scoreboard</h2>
+          <p class="brief">Gate Approved, All Signals, and Green Breather (E4). Each book starts at $15,000. Fills count toward the 50-fill go-live bar.</p>
+        </header>
+        <div class="review-scoreboard" id="review-scoreboard" aria-label="Three-book scoreboard">
+          <p class="brief">Loading scoreboard…</p>
+        </div>
+      </section>
+
       <section class="view-section">
         <header class="view-head"><h2>Daily &amp; weekly close</h2><p class="brief">Which ranked names would have hit the Growth Plan goal?</p></header>
         <div class="actions">
@@ -409,6 +532,58 @@
             </table>
           </div>
           <div id="close-journal" class="brief" style="margin-top:1rem"></div>
+        </div>
+      </section>
+
+      <section class="view-section" id="watchlist-suggestions-section">
+        <header class="view-head">
+          <h2>Pending watchlist suggestions</h2>
+          <p class="brief">Promotion and retirement wait here. Approve or Dismiss is required. Nothing swaps by itself.</p>
+        </header>
+        <div class="card">
+          <div id="watchlist-suggestions-meta" class="brief">Loading…</div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Ticker</th><th>Action</th><th>Evidence</th><th></th></tr></thead>
+              <tbody id="watchlist-suggestions-body"><tr><td colspan="4" class="empty">No pending suggestions.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="view-section" id="e4-review-section">
+        <header class="view-head">
+          <h2>E4 principal curve</h2>
+          <p class="brief">Higher-Low Trend paper shadow, starting at $15,000. Shown next to the gate and all-signals books, in its own ledger.</p>
+        </header>
+        <div class="card">
+          <div id="e4-review-summary" class="brief">Loading…</div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Session</th><th>Net</th><th>Equity</th></tr></thead>
+              <tbody id="e4-curve-body"><tr><td colspan="3" class="empty">No E4 curve yet.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="view-section" id="ma-attribution-section">
+        <header class="view-head">
+          <h2>Market Activity attribution</h2>
+          <p class="brief">Paper trades and signals taken when Market Activity was below 50, versus at or above 50.</p>
+        </header>
+        <div class="card readout-card">
+          <div id="ma-attribution-body" class="readout-body">Loading…</div>
+        </div>
+      </section>
+
+      <section class="view-section" id="walkforward-section">
+        <header class="view-head">
+          <h2>Walk-forward replay</h2>
+          <p class="brief">Point-in-time measurement. It does not change any threshold.</p>
+        </header>
+        <div class="card readout-card">
+          <div id="walkforward-body" class="readout-body">Loading…</div>
         </div>
       </section>
 
@@ -516,31 +691,106 @@
 
     <!-- ═══ ACCOUNT ═══ -->
     <div id="view-account" class="app-view">
+      <section class="view-section" id="rh-mirror">
+        <header class="view-head">
+          <h2>Robinhood</h2>
+          <p class="rh-as-of" id="rh-as-of">Robinhood as of —</p>
+        </header>
+        <div id="rh-example" class="rh-example" hidden>Example data</div>
+        <div id="rh-stale" class="rh-stale" hidden>
+          <strong>STALE</strong>
+          <span id="rh-stale-text"></span>
+        </div>
+        <div id="rh-empty" class="card rh-empty">Awaiting first Robinhood snapshot</div>
+        <div id="rh-filled" hidden>
+          <div class="card rh-panel">
+            <div class="rh-picker-row">
+              <label for="rh-account-picker">Account</label>
+              <select id="rh-account-picker"></select>
+              <span class="rh-badge" id="rh-account-badge">Read only</span>
+            </div>
+            <div class="rh-kpis">
+              <div class="rh-kpi"><span class="status-label">Portfolio value</span><strong class="metric" id="rh-portfolio">—</strong></div>
+              <div class="rh-kpi"><span class="status-label">Equity</span><strong class="metric" id="rh-equity">—</strong></div>
+              <div class="rh-kpi"><span class="status-label">Settled cash</span><strong class="metric" id="rh-settled">—</strong></div>
+              <div class="rh-kpi"><span class="status-label">Unsettled cash</span><strong class="metric" id="rh-unsettled">—</strong></div>
+              <div class="rh-kpi"><span class="status-label">Buying power</span><strong class="metric" id="rh-buying-power">—</strong>
+                <span class="brief">Display only</span></div>
+              <div class="rh-kpi"><span class="status-label">Cash</span><strong class="metric" id="rh-cash">—</strong></div>
+            </div>
+            <div class="rh-chart-wrap">
+              <svg id="rh-chart" viewBox="0 0 800 180" role="img" aria-label="Portfolio value history"></svg>
+            </div>
+            <h3 class="rh-table-title">Positions</h3>
+            <div class="table-wrap">
+              <table class="data-table" id="rh-positions">
+                <thead><tr>
+                  <th>Symbol</th><th>Price</th><th>Qty</th><th>Avg cost</th><th>Market value</th>
+                  <th>Day</th><th>Day %</th><th>Total</th><th>Total %</th>
+                </tr></thead>
+                <tbody id="rh-positions-body"></tbody>
+              </table>
+            </div>
+            <h3 class="rh-table-title">Order history</h3>
+            <div class="table-wrap">
+              <table class="data-table" id="rh-orders">
+                <thead><tr>
+                  <th>Time</th><th>Symbol</th><th>Side</th><th>Type</th><th>Qty</th><th>Filled</th>
+                  <th>Avg fill</th><th>Limit</th><th>Stop</th><th>State</th>
+                </tr></thead>
+                <tbody id="rh-orders-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="view-section">
         <header class="view-head">
           <h2>Ledger &amp; balance</h2>
-          <p class="brief" id="ledger-source-note">Paper book starts at $5,000. TEST audit rows never change this balance.</p>
+          <p class="brief" id="ledger-source-note">Paper book sized at $15,000 (Dec 2026). TEST audit rows never change this balance.</p>
         </header>
         <div class="card auto-pnl-strip" id="account-ledger-strip">
           <div class="auto-pnl-item"><span class="status-label">Ledger source</span><strong id="acct-ledger-source">paper</strong></div>
-          <div class="auto-pnl-item"><span class="status-label">Starting</span><strong id="acct-paper-start">$5,000</strong></div>
-          <div class="auto-pnl-item"><span class="status-label">Paper equity</span><strong id="acct-paper-equity">$5,000</strong></div>
-          <div class="auto-pnl-item"><span class="status-label">Settled</span><strong id="acct-paper-settled">$5,000</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Starting</span><strong id="acct-paper-start">$15,000</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Paper equity</span><strong id="acct-paper-equity">$15,000</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Settled</span><strong id="acct-paper-settled">$15,000</strong></div>
           <div class="auto-pnl-item"><span class="status-label">Unsettled</span><strong id="acct-paper-unsettled">$0</strong></div>
         </div>
+        <section class="card readout-card" id="honest-vs-stored-account">
+          <header class="panel-head">
+            <h2>Honest vs stored</h2>
+            <p class="brief">Stored paper P&amp;L includes untrusted same-bar wins.</p>
+          </header>
+          <div class="readout-body">Loading…</div>
+        </section>
+        <section class="card readout-card" id="go-live-checklist">
+          <header class="panel-head">
+            <h2>Go-live checklist</h2>
+            <p class="brief">Each bar from the go-live check, with the live value. Display only.</p>
+          </header>
+          <div class="readout-body">Loading…</div>
+        </section>
+        <section class="card readout-card" id="settled-cash-panel">
+          <header class="panel-head">
+            <h2>Settled cash</h2>
+            <p class="brief">T+1 release dates and how many trades settled cash can fund today.</p>
+          </header>
+          <div class="readout-body">Loading…</div>
+        </section>
       </section>
 
       <section class="view-section" id="funding-plan-section">
         <header class="view-head">
           <h2>Funding &amp; RH transition plan</h2>
-          <p class="brief" id="funding-plan-note">$5,000 paper now → RH CASH live 2026-12-01 after paper pass → +$5,000 every ~30 sessions (Jan 13 / Feb 25 / Apr 9 2027) to $20k — evidence-gated, not automatic.</p>
+          <p class="brief" id="funding-plan-note">Dec paper at $15,000 → RH CASH live 2027-01-04 after Dec 30/60/90 review pass — fresh $15k seed, mode stays paper until then.</p>
         </header>
         <div class="card">
           <div class="auto-pnl-strip" id="funding-plan-highlights">
-            <div class="auto-pnl-item"><span class="status-label">Phase band</span><strong id="funding-phase-label">$5,000 → $20,000</strong></div>
-            <div class="auto-pnl-item"><span class="status-label">RH live (earliest)</span><strong id="funding-rh-date">2026-12-01</strong></div>
-            <div class="auto-pnl-item"><span class="status-label">RH deposit #1</span><strong id="funding-rh-amt">+$5,000</strong></div>
-            <div class="auto-pnl-item"><span class="status-label">Next +$5k</span><strong id="funding-next">Gated</strong></div>
+            <div class="auto-pnl-item"><span class="status-label">Phase band</span><strong id="funding-phase-label">$15,000 → $30,000</strong></div>
+            <div class="auto-pnl-item"><span class="status-label">RH live (earliest)</span><strong id="funding-rh-date">2027-01-04</strong></div>
+            <div class="auto-pnl-item"><span class="status-label">RH seed</span><strong id="funding-rh-amt">+$15,000</strong></div>
+            <div class="auto-pnl-item"><span class="status-label">Next funding</span><strong id="funding-next">Gated</strong></div>
             <div class="auto-pnl-item"><span class="status-label">Paper pass</span><strong id="funding-paper-pass">Not yet</strong></div>
           </div>
           <div class="table-wrap" style="margin-top:1rem">
@@ -576,12 +826,12 @@
       <section class="view-section capital-builder-section">
         <header class="view-head">
           <h2>Capital Builder</h2>
-          <p class="brief">Paper / staged plan: <strong>$5,000 → $20,000</strong> invested. Equity follows paper ledger until RH is source of truth.</p>
+          <p class="brief">Paper / live plan: <strong>$15,000 → $30,000</strong>. Equity follows paper ledger until RH is source of truth.</p>
         </header>
         <div class="card capital-builder-panel" id="capital-builder-panel">
           <div class="cb-milestone">
             <div class="cb-milestone-head">
-              <span class="cb-milestone-label" id="cb-phase-label">Plan: $5,000 → $20,000</span>
+              <span class="cb-milestone-label" id="cb-phase-label">Plan: $15,000 → $30,000</span>
               <span class="cb-milestone-badge brief" id="cb-milestone-badge"></span>
             </div>
             <div class="metric" id="cb-current-equity">—</div>
@@ -664,19 +914,22 @@
           </div>
           <div class="journal-mode-row">
             <label for="day-gate-mode">Day gate</label>
-            <select id="day-gate-mode" title="Preserve = MA≥60 + bull gate. Produce = MA≥50, bull gate soft (v1 paper calibration).">
-              <option value="preserve">PRESERVE (strict)</option>
+            <select id="day-gate-mode" title="Context only is the paper default. Preserve and produce keep the hard veto.">
+              <option value="context_only">CONTEXT ONLY (paper default)</option>
               <option value="produce">PRODUCE (MA≥50)</option>
+              <option value="preserve">PRESERVE (strict)</option>
+              <option value="hard_veto">HARD VETO (MA≥60 + bull)</option>
             </select>
             <button class="btn secondary btn-sm" type="button" id="save-day-gate-mode">Save</button>
             <span class="brief" id="day-gate-mode-status"></span>
           </div>
           <p class="brief" id="day-gate-mode-help">
-            Preserve: trade only when Market Activity ≥60 and SPY 20d &gt; 0.
-            Produce: v1 paper calibration — entries allowed when MA ≥50; confirmation on #1 still required; bull gate not required.
+            Context only (paper default): Market Activity adjusts confirmation by ±6 points. It does not hard-block a name that clears confirmation, except an extreme-panic pause (MA &lt; 25 or SPY intraday ≤ −2.5%). Opening Drive still needs MA ≥ 45.
+            Preserve and hard veto: MA ≥60 and SPY 20d &gt; 0.
+            Produce: entries only when MA ≥50.
           </p>
           <div class="journal-day-log-actions">
-            <span class="brief journal-day-log-label">Daily attendance (September paper):</span>
+            <span class="brief journal-day-log-label">Daily attendance:</span>
             <button class="btn secondary btn-sm" type="button" id="log-no-trade-day">Log NO TRADE day</button>
             <button class="btn secondary btn-sm" type="button" id="log-pass-day">Trade day — no entry</button>
             <button class="btn secondary btn-sm" type="button" id="log-check-in">Checked in</button>
@@ -702,7 +955,7 @@
             <div><label for="t-fee">Fee</label><input id="t-fee" type="number" step="0.01" min="0" placeholder="7" /></div>
             <div><label for="t-date">Date (PT)</label><input id="t-date" type="date" required /></div>
             <div><label for="t-time" id="t-time-label">Time (PT)</label><input id="t-time" type="time" step="1" required /></div>
-            <div><label for="t-notes">Notes</label><input id="t-notes" placeholder="E*TRADE fill" /></div>
+            <div><label for="t-notes">Notes</label><input id="t-notes" placeholder="Robinhood or paper fill" /></div>
           </div><button class="btn" type="submit">Log trade</button></form>
         </div>
         <div class="card table-card"><table><thead><tr>
@@ -727,7 +980,7 @@
       <section class="view-section">
         <header class="view-head">
           <h2>Calendar-year growth plan</h2>
-          <p class="brief">Your funded plan by calendar year: <strong>Begin → Remaining</strong> carries forward. Right side keeps <strong>Deploy · net/trade</strong>, <strong>Deposits</strong>, <strong>Δ End</strong> (vs $5K-only), and <strong>Notes</strong>.</p>
+          <p class="brief"><strong>2026</strong> = paper history (gate book P&amp;L). <strong>2027 Begin = $15,000 exactly</strong> — fresh seed; 2026 Remaining does <strong>not</strong> carry. Then Begin → Remaining compounds.</p>
         </header>
         <div class="plan-quick-links card">
           <span class="brief">Related:</span>
@@ -738,9 +991,9 @@
         </div>
         <div class="grid grid-4 plan-kpi-grid" id="plan-kpi-grid">
           <div class="card kpi-card"><h2>$5M target year</h2><div class="metric small" id="plan-months-inj">—</div></div>
-          <div class="card kpi-card"><h2>2026 begin</h2><div class="metric small" id="plan-begin-2026">$5,000</div></div>
-          <div class="card kpi-card"><h2>2027 deposits</h2><div class="metric small" id="plan-dep-2027">+$15,000</div></div>
-          <div class="card kpi-card"><h2 id="plan-y10-inj-label">2037 remaining</h2><div class="metric small" id="plan-y10-inj">—</div></div>
+          <div class="card kpi-card" id="plan-paper-2026-card"><h2>2026 paper end</h2><div class="metric small" id="plan-paper-2026">—</div><div class="progress-label brief" id="plan-paper-2026-honest">Honest: —</div></div>
+          <div class="card kpi-card"><h2>2027 begin</h2><div class="metric small" id="plan-begin-2026">$15,000</div></div>
+          <div class="card kpi-card"><h2 id="plan-y10-inj-label">2038 remaining</h2><div class="metric small" id="plan-y10-inj">—</div></div>
         </div>
         <div class="card" id="plan-assumptions">Loading assumptions…</div>
         <div class="card table-card">
@@ -767,9 +1020,9 @@
           </div>
         </div>
         <p class="brief plan-disclaimer">
-          <strong>Begin</strong> / <strong>Remaining</strong> are your funded path ($5K Dec 2026 + $15K in 2027). Remaining → next year’s Begin.
-          <strong>Δ End</strong> = funded Remaining minus a $5K-only path at year-end.
-          Deploy · net/trade is tier size / net target. Model only — deposits stay evidence-gated.
+          <strong>2026</strong> shows gate-book paper trading P&amp;L (Begin $5,000 + fills). The Dec $15k top-up credit is not counted as growth.
+          <strong>2027 Begin = $15,000 exactly</strong> — fresh RH seed; 2026 Remaining never carries forward.
+          From 2027 on, Remaining → next year’s Begin. Model only — live seed stays evidence-gated.
         </p>
       </section>
     </div>
@@ -781,7 +1034,7 @@
         <div class="card setup-version-card">
           <h3>App version</h3>
           <p class="setup-version-running"><strong>Running:</strong> <span id="setup-version-text">Loading…</span></p>
-          <p class="brief">Latest release: <strong>v0.9.13 · dashboard responsive cache</strong> (Ops polls paper cheaply; trading-day cached ~45s)</p>
+          <p class="brief">Latest release: <strong id="setup-latest-release">v{{ app_version }} · {{ app_release }}</strong></p>
           <p class="brief setup-version-help" id="setup-version-help"></p>
           <ul class="setup-workflow-list brief">
             <li><strong>Mac desktop app (recommended)</strong> — Finder → <code>Home-Repository/scripts/</code> → double-click <strong>Install Desktop App.command</strong> once. Puts <strong>AI Investment Agent</strong> on your Desktop with buttons for Update, Morning Prep, Refresh Live, and End of Day.</li>
@@ -800,7 +1053,7 @@
 ./scripts/hard_restart_dashboard_mac.sh --pull</pre>
           <p class="brief" id="setup-dashboard-service-status">Checking dashboard service…</p>
 
-          <h3 style="margin-top:1.25rem">1. Enable automatic data refresh (recommended)</h3>
+          <h3 id="setup-schedule" style="margin-top:1.25rem">1. Enable automatic data refresh (recommended)</h3>
           <p class="brief">Updates metrics after close (4:30 PM) and before open (6:30 AM).</p>
           <p>In Finder, open <code>Home-Repository/scripts/</code> and double-click <strong>Enable Auto Refresh.command</strong>.</p>
           <p class="brief">If double-click does not launch, paste in Terminal:</p>
@@ -827,7 +1080,7 @@ PYTHONPATH=src python3 scripts/manage_watchlist.py load-preset sp500</pre>
           <pre class="setup-terminal" tabindex="0">cd ~/Home-Repository
 ./scripts/run_end_of_day_mac.sh</pre>
 
-          <p class="setup-terminal-label"><strong>Morning precheck</strong> — candidates for Trade tab</p>
+          <p class="setup-terminal-label"><strong>Morning precheck</strong> — candidates for the Ops tab</p>
           <pre class="setup-terminal" tabindex="0">cd ~/Home-Repository
 ./scripts/run_morning_prep_mac.sh</pre>
 
@@ -880,33 +1133,50 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         if (el && v?.version) el.textContent = `v${v.version} · ${v.release || ""}`.trim();
         const setupVer = document.getElementById("setup-version-text");
         const setupHelp = document.getElementById("setup-version-help");
+        const latest = document.getElementById("setup-latest-release");
+        if (latest && v?.label) latest.textContent = v.label;
         if (setupVer && v?.version) {
           setupVer.textContent = v.label || `v${v.version} · ${v.release || ""}`;
           if (setupHelp) {
-            if (["0.9.13", "0.9.12", "0.9.11", "0.9.10", "0.9.9", "0.9.8", "0.9.7", "0.9.6", "0.9.5", "0.9.4", "0.9.3"].includes(v.version)) {
-              setupHelp.textContent =
-                v.version === "0.9.13"
-                  ? "You are on v0.9.13 — Ops paper polls stay light; trading-day status is cached ~45s so the UI is less sticky."
-                  : v.version === "0.9.12"
-                  ? "You are on v0.9.12 — early day-gate NO is 'not yet' and rechecks until 12:30 ET (same cadence as the paper worker)."
-                  : v.version === "0.9.11"
-                  ? "You are on v0.9.11 — Ops paper strip/table auto-refreshes on the dashboard poll (no hard-reload needed after fills)."
-                  : v.version === "0.9.10"
-                  ? "You are on v0.9.10 — paper waits for 5m bars before finalizing (no early no_5m_bars burn). Hard-refresh (Cmd+Shift+R)."
-                  : v.version === "0.9.9"
-                  ? "You are on v0.9.9 — v1 paper calibration (produce MA≥50, 12:30 ET fill, RH $0 fees). Hard-refresh (Cmd+Shift+R) if Trade still shows 11:30 / MA≥55."
-                  : "You are on the current release (Plan = one funded path: Begin → Remaining by calendar year). Hard-refresh (Cmd+Shift+R) if Plan still shows Year 1 / $15K.";
-              setupHelp.className = "brief setup-version-help setup-version-ok";
-            } else {
-              setupHelp.textContent = "Your dashboard is behind. Double-click Update and Open Dashboard.command in Finder (no Terminal typing).";
-              setupHelp.className = "brief setup-version-help setup-version-warn";
-            }
+            setupHelp.textContent = `You are on v${v.version}. Hard-refresh (Cmd+Shift+R) if a panel looks stale.`;
+            setupHelp.className = "brief setup-version-help setup-version-ok";
           }
         }
       })
       .catch(() => {});
 
     const fmt = (n) => n == null ? "—" : Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+    function capCeiling(entry, stop, target) {
+      const cap = 50;
+      const structural = 100;
+      const buy = Number(entry);
+      const stopPx = Number(stop);
+      if (!(buy > 0) || !(stopPx >= 0) || !(buy > stopPx)) {
+        return { maxWin: structural, shares: null, label: "Max win ≈ $100.00 (stop-risk cap $50)" };
+      }
+      const shares = Math.floor(cap / (buy - stopPx));
+      const sell = target != null && target !== "" ? Number(target) : buy * 1.015;
+      const maxWin = Math.round(shares * Math.max(sell - buy, 0) * 100) / 100;
+      return {
+        maxWin,
+        shares,
+        label: `Max win ≈ $${fmt(maxWin)} (stop-risk cap $50)`,
+      };
+    }
+
+    function mentionsTradeTarget(text) {
+      const s = String(text || "");
+      return s.includes("/trade") || s.includes("$225") || s.includes("$150");
+    }
+
+    function capSentence(goal, entry, stop, target) {
+      const ceiling = capCeiling(entry, stop, target);
+      if (goal != null && Number(goal) > ceiling.maxWin + 0.009) {
+        return `${ceiling.label}. $${fmt(goal)} is unreachable under the cap.`;
+      }
+      return `${ceiling.label}.`;
+    }
     const fmtPct = (n) => n == null ? "—" : Number(n).toFixed(4) + "%";
     const PT = "America/Los_Angeles";
 
@@ -1139,7 +1409,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       // Thesis includes entry/sell from last screener ingest — strip so we don't duplicate live prices.
       return thesis
         .replace(/Entry ~\$[\d.]+ → sell \$[\d.]+ \([^)]+\), stop −[\d.]+% \$[\d.]+\.\s*/i, "")
-        .replace(/\s*Execute in E\*TRADE; log fill in journal\./i, "")
+        .replace(/\s*Execute in E\*TRADE; log fill in journal\./i, " Execute on paper or in Robinhood; log the fill in the journal.")
         .trim();
     }
 
@@ -1284,6 +1554,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
             <span>Limit sell $${fmt(netGoal)} net</span><strong>$${fmt(limitSell)}</strong>
             <span class="brief">+${pick.target_pct != null ? Number(pick.target_pct).toFixed(2) : "—"}% · +$${fmt(pick.net_at_target)}</span>
           </div>
+          <div class="pick-price-row brief">${capSentence(netGoal, limitBuy, pick.stop_price, limitSell)}</div>
         </div>
         ${trad.max_net_at_day_high != null ? `<div class="pick-day-high brief">Day high so far → ~$${fmt(trad.max_net_at_day_high)} net from limit entry</div>` : ""}
         ${renderExtendedSession(pick.extended_session, pick, td)}
@@ -1315,6 +1586,14 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       document.querySelectorAll(".app-view").forEach((v) => {
         v.classList.toggle("active", v.id === "view-" + view);
       });
+      if (view === "account") loadRobinhoodMirror();
+      if (view === "screen") loadMtfScreen();
+      if (view === "review") {
+        loadReviewScoreboard();
+        loadMaAttribution();
+        loadWatchlistSuggestions();
+        loadE4Review();
+      }
     }
 
     function initPlanLinks() {
@@ -1329,6 +1608,14 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       });
       const saved = localStorage.getItem("dashboard-view") || "trade";
       switchDashboardView(saved);
+      document.getElementById("data-freshness")?.addEventListener("click", (event) => {
+        const link = event.target.closest("a[data-view]");
+        if (!link) return;
+        event.preventDefault();
+        switchDashboardView(link.dataset.view || "setup");
+        const anchorId = (link.getAttribute("href") || "#setup-schedule").replace("#", "");
+        document.getElementById(anchorId)?.scrollIntoView({ block: "start" });
+      });
     }
 
     function renderTradeMath(pick, td) {
@@ -1342,7 +1629,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       const limitSell = pick.limit_sell_price ?? pick.target_price;
       const netGoal = pick.net_target ?? td.daily_target;
       document.getElementById("trade-math-goal").textContent =
-        `(Limit entry · $${fmt(netGoal)} net · RH $0 commission · cancel if not filled by ${pick.limit_fill_deadline_et || "12:30 ET"})`;
+        `(Limit entry · $${fmt(netGoal)} net · RH $0 commission · cancel if not filled by ${pick.limit_fill_deadline_et || "12:30 ET"} · ${capSentence(netGoal, limitBuy, pick.stop_price, limitSell)})`;
       document.getElementById("math-buy").textContent = "$" + fmt(limitBuy);
       document.getElementById("math-shares").textContent =
         `${pick.recommended_shares ?? "—"} shares · deploy $${fmt(pick.suggested_size)}`;
@@ -1350,7 +1637,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (limitNote) {
         limitNote.textContent = pick.session_open != null
           ? `Open $${fmt(pick.session_open)} · pullback −${pick.pullback_pct ?? "—"}%`
-          : "Place as limit order in E*TRADE";
+          : "Place as a paper limit. Live orders wait for Robinhood.";
       }
       document.getElementById("math-stop").textContent = "$" + fmt(pick.stop_price);
       document.getElementById("math-stop-net").textContent =
@@ -1469,13 +1756,19 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         momentum: "Momentum",
         sector_participation: "Sector participation",
         news_catalysts: "News / catalysts",
-        market_breadth: "Market breadth (n/a v0)",
-        vwap_trend: "VWAP / trend (n/a v0)",
+        market_breadth: "Market breadth",
+        vwap_trend: "VWAP / trend",
       };
+      const detail = ma?.component_detail || {};
       const entries = Object.keys(labels).map((key) => {
         const val = components[key];
         const text = val == null ? "n/a" : `${val}/100`;
-        return `<div class="ma-breakdown-item"><span>${labels[key]}</span><strong>${text}</strong></div>`;
+        const block = detail[key];
+        const sub = block && block.summary
+          ? `<span class="ma-sub">${escText(block.summary)}</span>`
+          : "";
+        const wide = sub ? " ma-breakdown-wide" : "";
+        return `<div class="ma-breakdown-item${wide}"><span>${labels[key]}</span><strong>${text}</strong>${sub}</div>`;
       });
       grid.innerHTML = entries.join("");
       panel.hidden = !ma;
@@ -1511,12 +1804,20 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       }
       const score = ma.score ?? 0;
       const produce = ma.day_gate_mode === "produce" || ma.produce_active;
+      const contextOnly = ma.day_gate_mode === "context_only" || ma.context_only;
+      const panic = !!ma.extreme_panic_pause;
       const produceMin = ma.produce_trade_min ?? 50;
       const tradeMin = ma.trade_min ?? 60;
-      const cls = !ma.allow_trade ? "no-trade" : score >= 70 ? "trade-ok" : "trade-caution";
+      const cls = panic ? "no-trade" : contextOnly ? "trade-caution" : (!ma.allow_trade ? "no-trade" : score >= 70 ? "trade-ok" : "trade-caution");
       const band = ma.band_label || ma.band || "—";
       let gateNote;
-      if (!ma.allow_trade) {
+      if (contextOnly && panic) {
+        gateNote = ` · PANIC PAUSE`;
+      } else if (contextOnly) {
+        const delta = ma.market_context_delta;
+        const signed = delta == null ? "" : ` ${Number(delta) >= 0 ? "+" : ""}${Number(delta).toFixed(1)} pts`;
+        gateNote = ` · context${signed}`;
+      } else if (!ma.allow_trade) {
         gateNote = produce
           ? ` · NO TRADE (need ≥${produceMin} in PRODUCE)`
           : ` · NO TRADE (<${tradeMin} or bull gate off)`;
@@ -1525,20 +1826,35 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       } else {
         gateNote = score >= 70 ? " · GO day (≥70)" : ` · CAUTION day (${tradeMin}–69, confirm ≥70)`;
       }
-      const modeChip = produce
+      const legacy = ma.allow_trade ? "Pass" : "Blocked";
+      const modeChip = contextOnly
+        ? `<span class="gate-badge ${panic ? "panic" : "context"}">${panic ? "PANIC PAUSE" : "CONTEXT ONLY"}</span><span class="ma-bull">Legacy Produce: ${legacy}</span>`
+        : produce
         ? `<span class="ma-bull">Day gate: PRODUCE</span>`
-        : `<span class="ma-bull">Day gate: PRESERVE</span>`;
+        : `<span class="ma-bull">Day gate: ${ma.day_gate_mode === "hard_veto" ? "HARD VETO" : "PRESERVE"}</span>`;
       const bull = ma.bull_gate_ok === false
         ? `<span class="ma-bull off">Bull gate ${produce ? "soft" : "off"}${ma.spy_20d_return_pct != null ? ` (SPY 20d ${Number(ma.spy_20d_return_pct).toFixed(2)}%)` : ""}</span>`
         : "";
       const exit = ma.exit_alert
         ? `<span class="ma-exit">Exit alert — sell at market if holding</span>`
         : "";
+      const readPrefix = ma.reading_label ? `${escText(ma.reading_label)} · ` : "";
+      const source = ma.gate_source || "v0";
+      const v0Text = ma.v0_score == null ? `${score}/100` : `${ma.v0_score}/100`;
+      const fullText = ma.full_score == null ? "n/a" : `${ma.full_score}/100`;
+      const using = source === "full"
+        ? "Gate is using the full score (8 parts)."
+        : "Gate is using the 6-part score.";
       el.innerHTML = `
         <div class="market-activity-head">
           <span class="market-activity-title">Market Activity</span>
-          <span class="market-activity-score ${cls}">${score}/100 · ${band}${gateNote}</span>
+          <span class="market-activity-score ${cls}">${readPrefix}${score}/100 · ${band}${gateNote}</span>
           ${modeChip}${bull}${exit}
+        </div>
+        <div class="ma-score-pair">
+          <span>Gate score (6 parts): <strong>${v0Text}</strong></span>
+          <span>Full score (8 parts, shadow): <strong>${fullText}</strong></span>
+          <span>${using}</span>
         </div>
         <div class="brief ma-summary">${ma.summary || ""}</div>`;
     }
@@ -1731,7 +2047,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (tierEl) tierEl.textContent = cb.structure_label || "—";
       if (dailyTierEl) {
         dailyTierEl.textContent = cb.daily_production_target != null
-          ? `$${fmt(cb.daily_production_target)}/trade · ${cb.weekly_opportunities || 3}× wins/wk → $${fmt(cb.weekly_production_target)}/wk`
+          ? `$${fmt(cb.daily_production_target)}/trade · ${cb.weekly_opportunities || 3}× wins/wk → $${fmt(cb.weekly_production_target)}/wk. ${capSentence(cb.daily_production_target)}`
           : "—";
       }
       const wSign = (cb.weekly_realized_net ?? 0) >= 0 ? "+" : "";
@@ -1799,8 +2115,36 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         "paper-today-net",
         todayGate.net_pnl != null ? `$${fmt(todayGate.net_pnl)}` : "$0"
       );
-      setTxt("paper-window-fills", String(arm.fills ?? 0));
       setTxt("paper-pass-flag", sb.paper_pass ? "PASS" : "Not yet");
+      const goLive = sb.go_live || {};
+      const goFills = goLive.fills || {};
+      setTxt("go-live-flag", goLive.headline || (sb.paper_pass ? "PASS" : "Not yet"));
+      const honestFills = paper?.scoreboard?.honest_fills;
+      const honestBit = honestFills != null ? `${honestFills} honest` : "honest not yet rescored";
+      setTxt(
+        "go-live-fills",
+        goFills.have != null
+          ? `${goFills.have} stored / ${honestBit} · ${goFills.have}/${goFills.minimum} toward ${goFills.progress_target}`
+          : `0 stored / ${honestBit}`
+      );
+      setTxt(
+        "paper-window-fills",
+        `${arm.fills ?? 0} stored` + (honestFills != null ? ` · ${honestFills} honest` : "")
+      );
+      const shadowRanks = paper?.shadow_ranks?.by_rank || {};
+      const shadowRows = paper?.shadow_ranks?.rows || [];
+      [1, 2, 3].forEach((rank) => {
+        const row = shadowRanks[rank] || shadowRanks[String(rank)] || {};
+        const sessions = Number(row.sessions || 0);
+        const fills = Number(row.fills || 0);
+        const net = row.total_net_pnl;
+        setTxt(
+          `shadow-rank-${rank}`,
+          !shadowRows.length && !sessions
+            ? "no shadow data yet"
+            : (fills ? `${fills} fills · $${fmt(net)}` : "0 fills")
+        );
+      });
 
       // Status bar (automation-focused)
       setTxt("status-verdict-text", todayGate.status || paper?.execution_mode || "paper");
@@ -1837,6 +2181,195 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       setTxt("auto-lvl-shares", shares != null ? String(shares) : "—");
 
       syncStopProcessUi(!!paper?.kill_switch_active);
+      renderE4Book(paper?.e4_trend_shadow);
+      if (paper && paper.skipped_falling_knife) {
+        renderFallingKnife(paper.skipped_falling_knife);
+      }
+    }
+
+    function renderFallingKnife(flag) {
+      const pill = document.getElementById("skipped-falling-knife");
+      const note = document.getElementById("skipped-falling-knife-note");
+      const on = !!(flag && flag.active);
+      if (pill) {
+        pill.hidden = !on;
+        if (on && flag.tooltip) pill.title = flag.tooltip;
+        if (on && flag.label) pill.textContent = flag.label;
+      }
+      if (note) {
+        note.hidden = !on;
+        note.textContent = on ? (flag.detail || flag.tooltip || "") : "";
+      }
+    }
+
+    function escText(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[ch]));
+    }
+
+    function renderE4Book(report) {
+      const equity = report?.equity;
+      const win = report?.win_rate;
+      const pf = report?.profit_factor;
+      const dd = report?.max_drawdown_pct;
+      const setTxt = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = v;
+      };
+      setTxt("e4-equity", equity != null ? `$${fmt(equity)}` : "—");
+      setTxt("e4-win-rate", win == null ? "—" : `${(Number(win) * 100).toFixed(1)}%`);
+      setTxt("e4-profit-factor", pf == null ? "—" : Number(pf).toFixed(2));
+      setTxt("e4-drawdown", dd == null ? "—" : `${Number(dd).toFixed(2)}%`);
+      setTxt("e4-trades", report?.trades != null ? String(report.trades) : "—");
+      const body = document.getElementById("e4-ops-body");
+      const recent = report?.recent_trades || [];
+      if (body) {
+        body.innerHTML = recent.length
+          ? recent.slice().reverse().map((row) => `
+            <tr>
+              <td>${escText(row.session_date_et)}</td>
+              <td>${escText(row.ticker)}</td>
+              <td>${escText(row.exit_reason)}</td>
+              <td>${escText(row.shares)}</td>
+              <td>${row.net_pnl == null ? "—" : `$${fmt(row.net_pnl)}`}</td>
+            </tr>`).join("")
+          : '<tr><td colspan="5" class="empty">No E4 fills yet.</td></tr>';
+      }
+      const summary = document.getElementById("e4-review-summary");
+      if (summary) {
+        summary.textContent = report
+          ? `E4 equity $${fmt(equity)} · win rate ${win == null ? "—" : (Number(win) * 100).toFixed(1) + "%"} · profit factor ${pf == null ? "—" : Number(pf).toFixed(2)} · max drawdown ${dd == null ? "—" : Number(dd).toFixed(2) + "%"}`
+          : "E4 shadow has not run.";
+      }
+      const curveBody = document.getElementById("e4-curve-body");
+      const curve = (report?.curve || []).filter((point) => point.label !== "start");
+      if (curveBody) {
+        curveBody.innerHTML = curve.length
+          ? curve.map((point) => `
+            <tr>
+              <td>${escText(point.label)}</td>
+              <td>${point.net_pnl == null ? "—" : `$${fmt(point.net_pnl)}`}</td>
+              <td>$${fmt(point.equity)}</td>
+            </tr>`).join("")
+          : '<tr><td colspan="3" class="empty">No E4 curve yet.</td></tr>';
+      }
+    }
+
+    function mtfBadge(frame) {
+      if (!frame) return '<span class="mtf-badge">—</span>';
+      const cls = frame.passed ? "pass" : "fail";
+      const label = frame.passed ? "pass" : "fail";
+      return `<span class="mtf-badge ${cls}">${label}</span>`;
+    }
+
+    async function loadMtfScreen() {
+      const meta = document.getElementById("mtf-screen-meta");
+      const pills = document.getElementById("mtf-tier-pills");
+      const body = document.getElementById("mtf-score-body");
+      if (!body) return;
+      try {
+        const data = await api("/api/screener/mtf");
+        if (meta) {
+          meta.textContent = `Mode ${data.screener_mode || "mtf_shadow"} · pending suggestions ${data.pending_suggestions_count || 0} · E4 universe ${(data.e4_universe || []).join(", ") || "—"}`;
+        }
+        if (pills) {
+          const deep = (data.deep_tier_top10 || []).map((t) => `<span class="tier-pill deep">Deep ${escText(t)}</span>`);
+          const light = (data.light_tier_20 || []).map((t) => `<span class="tier-pill light">Light ${escText(t)}</span>`);
+          const pinned = (data.pinned_special_watch || []).map((t) => `<span class="tier-pill pinned">Pinned ${escText(t)}</span>`);
+          pills.innerHTML = deep.concat(light, pinned).join("") || '<span class="brief">No MTF tiers yet.</span>';
+        }
+        const scores = data.mtf_scores || [];
+        const deepSet = new Set(data.deep_tier_top10 || []);
+        const lightSet = new Set(data.light_tier_20 || []);
+        body.innerHTML = scores.length
+          ? scores.map((row) => {
+            const tf = row.timeframes || {};
+            const tier = deepSet.has(row.ticker) ? "Deep" : lightSet.has(row.ticker) ? "Light" : "Pool";
+            return `<tr>
+              <td>${escText(row.rank)}</td>
+              <td>${escText(row.ticker)}</td>
+              <td>${row.mtf_score == null ? "—" : Number(row.mtf_score).toFixed(1)}</td>
+              <td>${mtfBadge(tf["5m"])}</td>
+              <td>${mtfBadge(tf["1h"])}</td>
+              <td>${mtfBadge(tf["1d"])}</td>
+              <td>${mtfBadge(tf["1mo"])}</td>
+              <td>${mtfBadge(tf["3mo"])}</td>
+              <td>${tier}</td>
+            </tr>`;
+          }).join("")
+          : '<tr><td colspan="9" class="empty">MTF scores appear after the after-close shadow run.</td></tr>';
+      } catch (err) {
+        if (meta) meta.textContent = err.message || "MTF screen unavailable";
+      }
+    }
+
+    async function loadWatchlistSuggestions() {
+      const meta = document.getElementById("watchlist-suggestions-meta");
+      const body = document.getElementById("watchlist-suggestions-body");
+      if (!body) return;
+      try {
+        const data = await api("/api/watchlist/suggestions?status=pending");
+        const rows = data.suggestions || [];
+        if (meta) meta.textContent = `${rows.length} pending · auto-swap off`;
+        body.innerHTML = rows.length
+          ? rows.map((row) => {
+            const evidence = row.evidence || {};
+            const bits = [
+              evidence.consecutive_pass != null ? `${evidence.consecutive_pass} passes` : "",
+              evidence.consecutive_fail != null ? `${evidence.consecutive_fail} fails` : "",
+              evidence.expectancy != null ? `expectancy $${fmt(evidence.expectancy)}` : "",
+              evidence.bottom_active ? `vs ${evidence.bottom_active}` : "",
+            ].filter(Boolean).join(" · ");
+            return `<tr>
+              <td>${escText(row.ticker)}</td>
+              <td>${escText(row.action)}</td>
+              <td>${escText(bits || "—")}</td>
+              <td>
+                <button type="button" class="btn btn-sm suggestion-approve" data-id="${escText(row.id)}">Approve</button>
+                <button type="button" class="btn btn-sm secondary suggestion-dismiss" data-id="${escText(row.id)}">Dismiss</button>
+              </td>
+            </tr>`;
+          }).join("")
+          : '<tr><td colspan="4" class="empty">No pending suggestions.</td></tr>';
+        body.querySelectorAll(".suggestion-approve").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            await api(`/api/watchlist/suggestions/${btn.dataset.id}/approve`, { method: "POST" });
+            toast("Suggestion approved");
+            await loadWatchlistSuggestions();
+            await loadMtfScreen();
+          });
+        });
+        body.querySelectorAll(".suggestion-dismiss").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            await api(`/api/watchlist/suggestions/${btn.dataset.id}/dismiss`, { method: "POST" });
+            toast("Suggestion dismissed");
+            await loadWatchlistSuggestions();
+          });
+        });
+      } catch (err) {
+        if (meta) meta.textContent = err.message || "Suggestions unavailable";
+      }
+    }
+
+    async function loadE4Review() {
+      try {
+        const report = await api("/api/paper/e4");
+        renderE4Book(report);
+      } catch (_err) {
+        /* paper status also renders this panel */
+      }
+    }
+
+    async function loadReviewScoreboard() {
+      const root = document.getElementById("review-scoreboard");
+      if (!root) return;
+      try {
+        const data = await api("/api/review/book-scoreboard");
+        root.innerHTML = data.html || "<p class='brief'>Scoreboard unavailable.</p>";
+      } catch (err) {
+        root.innerHTML = `<p class="brief">${escText(err.message || "Scoreboard unavailable")}</p>`;
+      }
     }
 
     function renderPaperTransactions(sessions) {
@@ -1844,20 +2377,632 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (!body) return;
       if (!sessions?.length) {
         body.innerHTML =
-          '<tr><td colspan="7" class="empty">No paper sessions yet — first trading day Mon Oct 20.</td></tr>';
+          '<tr><td colspan="8" class="empty">No paper sessions yet — first trading day Mon Oct 20.</td></tr>';
         return;
       }
-      body.innerHTML = sessions.map((r) => `
+      body.innerHTML = sessions.map((r) => {
+        const why = r.filled ? "—" : (r.why_no_fill || r.scenario || "—");
+        const whyNote = !r.filled && r.why_no_fill_note ? `<div class="brief">${r.why_no_fill_note}</div>` : "";
+        return `
         <tr>
           <td>${r.session_date_et || "—"}</td>
           <td>${r.account_name || "—"}</td>
           <td><strong>${r.ticker || "—"}</strong></td>
           <td>${r.status || "—"}</td>
           <td>${r.exit_reason || r.scenario || "—"}</td>
+          <td>${why}${whyNote}</td>
           <td>${r.net_pnl != null ? "$" + fmt(r.net_pnl) : "—"}</td>
           <td class="brief">${r.detail || ""}</td>
-        </tr>
-      `).join("");
+        </tr>`;
+      }).join("");
+    }
+
+    function moneySigned(n) {
+      if (n == null || n === "") return "—";
+      const v = Number(n);
+      const abs = fmt(Math.abs(v));
+      if (v > 0) return `+$${abs}`;
+      if (v < 0) return `-$${abs}`;
+      return `$${abs}`;
+    }
+
+    function fillLine(block) {
+      if (!block) return "—";
+      const wins = block.wins != null ? `${block.wins}W` : "—";
+      return `${block.fills ?? "—"} fills / ${wins} / ${moneySigned(block.total_net_pnl)}`;
+    }
+
+    function renderHonestInto(id, data) {
+      const body = document.querySelector(`#${id} .readout-body`);
+      if (!body) return;
+      if (!data) {
+        body.textContent = "Honest comparison unavailable.";
+        return;
+      }
+      const honestText = data.available ? fillLine(data.honest) : "not yet rescored";
+      const voided = data.available && data.voided_same_bar_wins != null
+        ? String(data.voided_same_bar_wins)
+        : "—";
+      body.innerHTML = `
+        <div class="auto-pnl-strip readout-strip">
+          <div class="auto-pnl-item"><span class="status-label">Stored</span><strong>${fillLine(data.stored)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Honest</span><strong>${honestText}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Voided same-bar wins</span><strong>${voided}</strong></div>
+        </div>
+        <p class="brief readout-note">${data.note || "Stored paper P&L includes untrusted same-bar wins."}</p>`;
+    }
+
+    function renderRandomControl(data) {
+      const body = document.querySelector("#random-control-strip .readout-body");
+      if (!body) return;
+      if (!data?.available) {
+        body.innerHTML = `<p class="empty">not run yet</p><p class="brief">${data?.command || ""}</p>`;
+        return;
+      }
+      const beat = data.beats_random === true
+        ? "beats control"
+        : (data.beats_random === false ? "does not beat control" : "inconclusive");
+      const exp = (n) => (n == null ? "—" : moneySigned(n));
+      body.innerHTML = `
+        <div class="auto-pnl-strip readout-strip">
+          <div class="auto-pnl-item"><span class="status-label">Strategy expectancy</span><strong>${exp(data.gate_expectancy)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Ranks #2–#20</span><strong>${exp(data.control_expectancy)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Liquid universe</span><strong>${exp(data.universe_expectancy)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">p-value</span><strong>${data.p_value == null ? "—" : Number(data.p_value).toFixed(2)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Result</span><strong>${beat}</strong></div>
+        </div>
+        <p class="brief readout-note">${data.note || ""}</p>`;
+    }
+
+    function renderGoLiveChecklist(data) {
+      const body = document.querySelector("#go-live-checklist .readout-body");
+      if (!body) return;
+      const rows = data?.criteria || [];
+      if (!rows.length) {
+        body.textContent = "Checklist unavailable.";
+        return;
+      }
+      body.innerHTML = `
+        <p class="brief">${data.headline || ""}</p>
+        <table class="data-table readout-table"><thead><tr><th>Criterion</th><th>Live value</th><th></th></tr></thead><tbody>
+          ${rows.map((row) => `<tr><td>${row.label}</td><td>${row.value}</td><td><span class="readout-flag ${row.result === "PASS" ? "pass" : "fail"}">${row.result}</span></td></tr>`).join("")}
+        </tbody></table>`;
+    }
+
+    function renderSettledCash(data) {
+      const body = document.querySelector("#settled-cash-panel .readout-body");
+      if (!body) return;
+      if (!data) {
+        body.textContent = "Settled cash unavailable.";
+        return;
+      }
+      const releases = (data.releases || []).length
+        ? data.releases.map((r) => `<li>$${fmt(r.amount)} from ${r.from_session_date_et} releases ${r.settle_on_et} (T+1)</li>`).join("")
+        : "<li>No unsettled lots waiting for a T+1 release.</li>";
+      const scale = data.scaling || {};
+      body.innerHTML = `
+        <div class="auto-pnl-strip readout-strip">
+          <div class="auto-pnl-item"><span class="status-label">Trades fundable</span><strong>${data.trades_fundable ?? "—"}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Scaling</span><strong>${scale.label || "—"}</strong></div>
+        </div>
+        <ul class="readout-list">${releases}</ul>
+        <p class="brief readout-note">${scale.note || ""} Settled cash can fund ${data.trades_fundable ?? 0} trade(s) today. Unsettled proceeds stay on the release dates above.</p>`;
+    }
+
+    async function loadHonestAndControl() {
+      try {
+        const [honest, control] = await Promise.all([
+          api("/api/paper/honest-vs-stored"),
+          api("/api/paper/random-control"),
+        ]);
+        renderHonestInto("honest-vs-stored-ops", honest);
+        renderHonestInto("honest-vs-stored-account", honest);
+        renderRandomControl(control);
+      } catch (err) {
+        ["honest-vs-stored-ops", "honest-vs-stored-account"].forEach((id) => {
+          const body = document.querySelector(`#${id} .readout-body`);
+          if (body) body.textContent = err.message || "Readout failed";
+        });
+      }
+    }
+
+    function gateCell(gate) {
+      if (!gate) return "—";
+      const flag = gate.result && gate.result !== "—"
+        ? `<span class="readout-flag ${gate.result === "PASS" ? "pass" : "fail"}">${gate.result}</span>`
+        : "—";
+      return `${flag} ${gate.detail || ""}`.trim();
+    }
+
+    function renderTop3Why(data) {
+      const body = document.querySelector("#top3-why-panel .readout-body");
+      if (!body) return;
+      if (!data?.available) {
+        body.innerHTML = "<p class='empty'>No stored top-3 snapshot yet.</p>";
+        return;
+      }
+      const rows = data.rows || [];
+      const selected = data.all_day_blocked
+        ? "Automation did not select a pick."
+        : (data.selected_ticker ? `Selected ${data.selected_ticker}` : "No selection stored.");
+      body.innerHTML = `
+        <p class="brief">${data.session_date_et || ""} · ${selected}</p>
+        <p class="brief">${data.why || ""}</p>
+        <table class="data-table readout-table"><thead><tr>
+          <th>#</th><th>Ticker</th><th>Opportunity</th><th>Best tradable</th>
+          <th>Market Activity</th><th>Confirmation</th><th>Tradability</th><th>Risk</th>
+        </tr></thead><tbody>
+          ${rows.map((row) => {
+            const factors = row.factor_scores
+              ? Object.entries(row.factor_scores).map(([k, v]) => `${k} ${v}`).join(", ")
+              : "";
+            const opp = row.opportunity_score != null ? Number(row.opportunity_score).toFixed(1) : "—";
+            const best = row.best_tradable_score != null ? Number(row.best_tradable_score).toFixed(3) : "—";
+            return `<tr>
+              <td>${row.rank}</td>
+              <td><strong>${row.ticker || "—"}</strong></td>
+              <td>${opp}${factors ? `<div class="brief">${factors}</div>` : ""}</td>
+              <td>${best}</td>
+              <td>${gateCell(row.gates?.market_activity)}</td>
+              <td>${gateCell(row.gates?.confirmation)}</td>
+              <td>${gateCell(row.gates?.tradability)}</td>
+              <td>${gateCell(row.gates?.risk)}</td>
+            </tr>`;
+          }).join("")}
+        </tbody></table>`;
+    }
+
+    function renderWalkforward(data) {
+      const body = document.getElementById("walkforward-body");
+      if (!body) return;
+      if (!data?.available) {
+        body.innerHTML = `<p class="empty">not run yet</p><pre class="setup-terminal">${data?.command || ""}</pre>`;
+        return;
+      }
+      const overall = data.overall || {};
+      body.innerHTML = `
+        <div class="auto-pnl-strip readout-strip">
+          <div class="auto-pnl-item"><span class="status-label">Fills</span><strong>${overall.fills ?? "—"}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Win rate</span><strong>${overall.win_rate == null ? "—" : (overall.win_rate * 100).toFixed(1) + "%"}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Expectancy</span><strong>${overall.expectancy == null ? "—" : moneySigned(overall.expectancy)}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Profit factor</span><strong>${overall.profit_factor ?? "—"}</strong></div>
+          <div class="auto-pnl-item"><span class="status-label">Drawdown</span><strong>${overall.drawdown_pct ?? "—"}%</strong></div>
+        </div>
+        <p class="brief readout-note">Beats random point: ${data.beats_random_point == null ? "—" : data.beats_random_point}. Measurement only.</p>`;
+    }
+
+    async function loadTop3Why() {
+      try {
+        renderTop3Why(await api("/api/ops/top3-why"));
+      } catch (err) {
+        const body = document.querySelector("#top3-why-panel .readout-body");
+        if (body) body.textContent = err.message || "Top-3 why failed";
+      }
+    }
+
+    function escText(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[ch]));
+    }
+
+    function renderFreshness(data) {
+      const bar = document.getElementById("data-freshness");
+      if (!bar || !data) return;
+      bar.classList.toggle("stale", !!data.stale);
+      const stamp = (iso) => (iso ? fmtDateTimePT(iso) : "none");
+      const quotes = document.getElementById("fresh-quotes");
+      const metrics = document.getElementById("fresh-metrics");
+      const screener = document.getElementById("fresh-screener");
+      const version = document.getElementById("fresh-version");
+      if (quotes) quotes.textContent = stamp(data.quotes?.newest_at);
+      if (metrics) metrics.textContent = stamp(data.metrics?.newest_at);
+      if (screener) screener.textContent = data.screener?.last_at ? fmtDateTimePT(data.screener.last_at) : "not run";
+      const running = data.version?.running || "—";
+      const disk = data.version?.disk || "—";
+      if (version) version.textContent = `running v${running} · code v${disk}`;
+      const warn = document.getElementById("fresh-warning");
+      if (!warn) return;
+      const warnings = data.warnings || [];
+      if (!warnings.length) {
+        warn.hidden = true;
+        warn.innerHTML = "";
+        return;
+      }
+      const setup = data.schedule && data.schedule.installed === false
+        ? ' <a href="#setup-schedule" class="freshness-setup-link" data-view="setup">Open Setup</a>'
+        : "";
+      warn.hidden = false;
+      warn.innerHTML = escText(warnings.join(" ")) + setup;
+    }
+
+    function renderTodayMarket(panel) {
+      const el = document.getElementById("today-market");
+      if (!el) return;
+      if (!panel) {
+        el.innerHTML = "";
+        return;
+      }
+      const v0 = panel.v0_score == null ? "n/a" : `${panel.v0_score}/100`;
+      const full = panel.full_score == null ? "n/a" : `${panel.full_score}/100`;
+      const using = panel.gate_using ? `Gate is using the ${panel.gate_using}.` : "";
+      const read = panel.reading_label
+        ? `<div class="ma-reading">${escText(panel.reading_label)}</div>`
+        : "";
+      const breadth = panel.breadth_summary ? escText(panel.breadth_summary) : "Breadth: n/a";
+      const vwap = panel.vwap_summary ? escText(panel.vwap_summary) : "VWAP: n/a";
+      const moves = panel.index_moves || {};
+      const moveText = ["SPY", "DIA", "QQQ"].map((sym) => {
+        const value = moves[sym];
+        return value == null ? `${sym} n/a` : `${sym} ${Number(value) >= 0 ? "+" : ""}${Number(value).toFixed(2)}%`;
+      }).join(" · ");
+      const band = panel.band ? ` · ${escText(panel.band)}` : "";
+      const scoreLine = panel.gate_score == null ? "" : `<div class="today-index-moves">Market Activity ${panel.gate_score}/100${band}</div>`;
+      const badge = panel.gate_badge
+        ? `<span class="gate-badge ${panel.extreme_panic_pause ? "panic" : "context"}">${escText(panel.gate_badge)}</span>`
+        : "";
+      const legacy = panel.legacy_produce
+        ? `<span class="ma-bull">Legacy Produce: ${escText(panel.legacy_produce)}</span>`
+        : "";
+      const delta = panel.market_context_delta == null
+        ? ""
+        : `<div class="brief">Context ${Number(panel.market_context_delta) >= 0 ? "+" : ""}${Number(panel.market_context_delta).toFixed(1)} pts</div>`;
+      el.innerHTML = `
+        ${read}
+        <div class="today-index-moves">${escText(moveText)}</div>
+        ${scoreLine}
+        <div>${badge} ${legacy}</div>
+        ${delta}
+        <div class="ma-score-pair">
+          <span>Gate score (6 parts): <strong>${v0}</strong></span>
+          <span>Full score (8 parts, shadow): <strong>${full}</strong></span>
+          <span>${escText(using)}</span>
+        </div>
+        <div class="brief">${breadth}</div>
+        <div class="brief">${vwap}</div>`;
+    }
+
+    function renderToday(data) {
+      const reason = document.getElementById("today-reason");
+      const badge = document.getElementById("today-badge");
+      const asof = document.getElementById("today-asof");
+      const body = document.getElementById("today-picks-body");
+      if (!reason || !badge || !body || !data) return;
+      const go = data.verdict === "GO";
+      badge.textContent = data.verdict || "—";
+      badge.className = "verdict-badge " + (go ? "go" : "no_go");
+      const gateBadge = document.getElementById("today-gate-badge");
+      const gate = data.trade_day || {};
+      if (gateBadge) {
+        const label = gate.gate_badge || "";
+        gateBadge.hidden = !label;
+        gateBadge.textContent = label;
+        gateBadge.className = "gate-badge " + (gate.extreme_panic_pause ? "panic" : "context");
+      }
+      reason.textContent = data.reason || "";
+      renderTodayMarket(data.market_activity_panel);
+      if (asof) {
+        asof.textContent = `Calendar ${data.session_date_et || "—"} · picks from ${data.picks_session_date_et || "—"}`;
+      }
+      const picks = data.picks || [];
+      if (!picks.length) {
+        body.innerHTML = "<tr><td colspan='9' class='empty'>No stored picks yet.</td></tr>";
+      } else {
+        body.innerHTML = picks.map((row) => {
+          const selected = row.selected ? " <span class='brief'>selected</span>" : "";
+          const px = (n) => (n == null ? "—" : "$" + fmt(n));
+          const opp = row.opportunity_score == null ? "—" : Number(row.opportunity_score).toFixed(1);
+          const conf = row.confirmation_score == null ? "—" : String(row.confirmation_score);
+          const shares = row.shares == null ? "—" : String(row.shares);
+          return `<tr>
+            <td>${row.rank ?? "—"}</td>
+            <td><strong>${escText(row.ticker || "—")}</strong>${selected}</td>
+            <td>${opp}</td>
+            <td>${conf}</td>
+            <td>${px(row.entry)}</td>
+            <td>${px(row.target)}</td>
+            <td>${px(row.stop)}</td>
+            <td>${shares}</td>
+            <td class="today-why">${escText(row.why || "—")}</td>
+          </tr>`;
+        }).join("");
+      }
+      const cash = data.cash || {};
+      const pnl = data.pnl || {};
+      const rel = cash.next_release;
+      const relText = rel ? `$${fmt(rel.amount)} on ${rel.settle_on_et}` : "none waiting";
+      const setFact = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+      };
+      setFact("today-settled", cash.settled_cash == null ? "—" : "$" + fmt(cash.settled_cash));
+      setFact("today-release", relText);
+      setFact("today-pnl", moneySigned(pnl.today_net));
+      setFact("today-week", moneySigned(pnl.week_net));
+      const have = pnl.go_live_fills ?? 0;
+      const minimum = pnl.go_live_minimum ?? 50;
+      const target = pnl.go_live_target ?? 100;
+      setFact("today-fills", `${have} of ${minimum} fills · toward ${target}`);
+      const honest = document.getElementById("today-honest");
+      if (honest) honest.textContent = data.honest?.line || "";
+      renderFallingKnife(data.skipped_falling_knife);
+    }
+
+    async function loadToday() {
+      try {
+        renderToday(await api("/api/ops/today"));
+      } catch (err) {
+        const reason = document.getElementById("today-reason");
+        if (reason) reason.textContent = err.message || "Today view failed";
+      }
+    }
+
+    async function loadFreshness() {
+      try {
+        renderFreshness(await api("/api/data/freshness"));
+      } catch (err) {
+        const bar = document.getElementById("data-freshness");
+        const warn = document.getElementById("fresh-warning");
+        if (bar) bar.classList.add("stale");
+        if (warn) {
+          warn.hidden = false;
+          warn.textContent = err.message || "Freshness check failed";
+        }
+      }
+    }
+
+    function renderMaBucket(title, bucket) {
+      const row = bucket || {};
+      const trades = row.count ?? 0;
+      const signals = row.signals ?? 0;
+      const rate = row.win_rate == null ? "—" : `${(Number(row.win_rate) * 100).toFixed(1)}%`;
+      const expect = row.expectancy == null ? "—" : moneySigned(row.expectancy);
+      const tradeWord = trades === 1 ? "trade" : "trades";
+      const signalWord = signals === 1 ? "signal" : "signals";
+      return `<div class="auto-pnl-item"><span class="status-label">${title}</span><strong>${trades} ${tradeWord}</strong><span class="brief">${signals} ${signalWord} · win ${rate} · net ${moneySigned(row.net_pnl)} · expectancy ${expect}</span></div>`;
+    }
+
+    function renderMaAttribution(data) {
+      const body = document.getElementById("ma-attribution-body");
+      if (!body) return;
+      if (!data) {
+        body.textContent = "No attribution yet.";
+        return;
+      }
+      body.innerHTML = `
+        <div class="auto-pnl-strip readout-strip">
+          ${renderMaBucket("MA &lt; 50", data.below_50)}
+          ${renderMaBucket("MA ≥ 50", data.at_or_above_50)}
+        </div>
+        <p class="brief readout-note">${escText(data.note || "")}</p>`;
+    }
+
+    async function loadMaAttribution() {
+      try {
+        renderMaAttribution(await api("/api/review/ma-attribution"));
+      } catch (err) {
+        const body = document.getElementById("ma-attribution-body");
+        if (body) body.textContent = err.message || "Attribution failed";
+      }
+    }
+
+    async function loadWalkforward() {
+      try {
+        renderWalkforward(await api("/api/review/walkforward"));
+      } catch (err) {
+        const body = document.getElementById("walkforward-body");
+        if (body) body.textContent = err.message || "Walk-forward failed";
+      }
+    }
+
+    let rhMirrorPayload = null;
+
+    function rhMoney(n) {
+      if (n == null || n === "") return "—";
+      const v = Number(n);
+      if (!Number.isFinite(v)) return "—";
+      return (v < 0 ? "-$" : "$") + fmt(Math.abs(v));
+    }
+
+    function rhSignedMoney(n) {
+      if (n == null || n === "") return "—";
+      const v = Number(n);
+      if (!Number.isFinite(v)) return "—";
+      const sign = v > 0 ? "+" : v < 0 ? "-" : "";
+      return sign + "$" + fmt(Math.abs(v));
+    }
+
+    function rhPct(n) {
+      if (n == null || n === "") return "—";
+      const v = Number(n);
+      if (!Number.isFinite(v)) return "—";
+      const sign = v > 0 ? "+" : "";
+      return sign + v.toFixed(2) + "%";
+    }
+
+    function rhClass(n) {
+      const v = Number(n);
+      if (!Number.isFinite(v) || v === 0) return "";
+      return v > 0 ? "rh-up" : "rh-down";
+    }
+
+    function rhWhen(iso) {
+      if (!iso) return "—";
+      const dt = new Date(iso);
+      if (Number.isNaN(dt.getTime())) return String(iso);
+      return new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }).format(dt);
+    }
+
+    function rhEsc(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[ch]));
+    }
+
+    function renderRhChart(points) {
+      const svg = document.getElementById("rh-chart");
+      if (!svg) return;
+      const vals = (points || []).map((p) => Number(p.portfolio_value)).filter((v) => Number.isFinite(v));
+      if (!vals.length) {
+        svg.innerHTML = "";
+        return;
+      }
+      const w = 800;
+      const h = 180;
+      const pad = 18;
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      const span = (max - min) || 1;
+      const coords = vals.map((v, i) => {
+        const x = vals.length === 1 ? w / 2 : pad + (i / (vals.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((v - min) / span) * (h - pad * 2);
+        return [x, y];
+      });
+      const line = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+      const last = coords[coords.length - 1];
+      svg.innerHTML =
+        `<polyline fill="none" stroke="#3b82f6" stroke-width="2.5" points="${line}" />` +
+        `<circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.5" fill="#3b82f6" />`;
+    }
+
+    function renderRobinhoodAccount(account) {
+      const bal = account.balances || {};
+      const set = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+      };
+      set("rh-portfolio", rhMoney(bal.portfolio_value));
+      set("rh-equity", rhMoney(bal.equity));
+      set("rh-settled", rhMoney(bal.settled_cash));
+      set("rh-unsettled", rhMoney(bal.unsettled_cash));
+      set("rh-buying-power", rhMoney(bal.buying_power));
+      set("rh-cash", rhMoney(bal.cash));
+      const badge = document.getElementById("rh-account-badge");
+      if (badge) {
+        const kind = account.is_agentic ? "Agentic" : (account.is_default ? "Individual" : "Account");
+        badge.textContent = `${kind} · read only`;
+      }
+      renderRhChart(account.value_history || []);
+      const positions = document.getElementById("rh-positions-body");
+      if (positions) {
+        const rows = account.positions || [];
+        positions.innerHTML = rows.length ? rows.map((p) => `
+          <tr>
+            <td>${rhEsc(p.symbol)}</td>
+            <td>${rhMoney(p.last_price)}</td>
+            <td>${p.quantity == null ? "—" : rhEsc(p.quantity)}</td>
+            <td>${rhMoney(p.avg_cost)}</td>
+            <td>${rhMoney(p.market_value)}</td>
+            <td class="${rhClass(p.day_return_dollars)}">${rhSignedMoney(p.day_return_dollars)}</td>
+            <td class="${rhClass(p.day_return_pct)}">${rhPct(p.day_return_pct)}</td>
+            <td class="${rhClass(p.total_return_dollars)}">${rhSignedMoney(p.total_return_dollars)}</td>
+            <td class="${rhClass(p.total_return_pct)}">${rhPct(p.total_return_pct)}</td>
+          </tr>
+        `).join("") : '<tr><td colspan="9" class="empty">No positions</td></tr>';
+      }
+      const orders = document.getElementById("rh-orders-body");
+      if (orders) {
+        const rows = account.orders || [];
+        orders.innerHTML = rows.length ? rows.map((o) => `
+          <tr>
+            <td>${rhEsc(rhWhen(o.created_at))}</td>
+            <td>${rhEsc(o.symbol)}</td>
+            <td>${rhEsc(o.side)}</td>
+            <td>${rhEsc(o.type)}</td>
+            <td>${o.quantity == null ? "—" : rhEsc(o.quantity)}</td>
+            <td>${o.filled_quantity == null ? "—" : rhEsc(o.filled_quantity)}</td>
+            <td>${rhMoney(o.avg_fill_price)}</td>
+            <td>${rhMoney(o.limit_price)}</td>
+            <td>${rhMoney(o.stop_price)}</td>
+            <td>${rhEsc(o.state)}</td>
+          </tr>
+        `).join("") : '<tr><td colspan="10" class="empty">No recent orders</td></tr>';
+      }
+    }
+
+    function renderRobinhoodMirror(data, selectedId) {
+      rhMirrorPayload = data || null;
+      const empty = document.getElementById("rh-empty");
+      const filled = document.getElementById("rh-filled");
+      const asOf = document.getElementById("rh-as-of");
+      const example = document.getElementById("rh-example");
+      const stale = document.getElementById("rh-stale");
+      const staleText = document.getElementById("rh-stale-text");
+      if (asOf) asOf.textContent = data?.header || "Robinhood as of —";
+      if (example) {
+        example.hidden = !data?.example;
+        example.textContent = "Example data";
+      }
+      if (stale) stale.hidden = !data?.stale;
+      if (staleText) staleText.textContent = data?.stale_message || "";
+      const accounts = data?.accounts || [];
+      if (!data || data.empty || !accounts.length) {
+        if (empty) {
+          empty.hidden = false;
+          empty.textContent = data?.message || "Awaiting first Robinhood snapshot";
+        }
+        if (filled) filled.hidden = true;
+        return;
+      }
+      if (empty) empty.hidden = true;
+      if (filled) filled.hidden = false;
+      const picker = document.getElementById("rh-account-picker");
+      const wanted = selectedId
+        || (picker && accounts.some((a) => a.external_account_id === picker.value) ? picker.value : null)
+        || data.selected_id
+        || accounts[0].external_account_id;
+      if (picker) {
+        const current = picker.value;
+        picker.innerHTML = accounts.map((a) => {
+          const tags = [];
+          if (a.is_agentic) tags.push("Agentic");
+          if (a.is_default) tags.push("Individual");
+          tags.push("read only");
+          const label = `${a.nickname || a.external_account_id} ····${a.account_last4 || ""} (${tags.join(", ")})`;
+          return `<option value="${rhEsc(a.external_account_id)}">${rhEsc(label)}</option>`;
+        }).join("");
+        picker.value = accounts.some((a) => a.external_account_id === wanted) ? wanted : accounts[0].external_account_id;
+        if (picker.value === current && selectedId == null) {
+          /* keep the selection the user already made */
+        }
+      }
+      const selected = accounts.find((a) => a.external_account_id === (picker ? picker.value : wanted)) || accounts[0];
+      renderRobinhoodAccount(selected);
+    }
+
+    async function loadRobinhoodMirror() {
+      try {
+        const selected = document.getElementById("rh-account-picker")?.value;
+        const data = await api("/api/broker/robinhood");
+        renderRobinhoodMirror(data, selected || null);
+      } catch (_) {
+        const empty = document.getElementById("rh-empty");
+        if (empty && empty.hidden === false) {
+          empty.textContent = "Awaiting first Robinhood snapshot";
+        }
+      }
+    }
+
+    async function loadAccountReadouts() {
+      try {
+        const [checklist, cash] = await Promise.all([
+          api("/api/paper/go-live-checklist"),
+          api("/api/paper/settled-cash"),
+        ]);
+        renderGoLiveChecklist(checklist);
+        renderSettledCash(cash);
+        await loadRobinhoodMirror();
+      } catch (err) {
+        const body = document.querySelector("#go-live-checklist .readout-body");
+        if (body) body.textContent = err.message || "Checklist failed";
+      }
     }
 
     // Paper strip: cheap DB only — must NOT call /api/trading-day/status every poll.
@@ -1866,6 +3011,10 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         const [paper, sessions] = await Promise.all([
           api("/api/paper/status"),
           api("/api/paper/sessions?limit=40"),
+          loadHonestAndControl(),
+          loadTop3Why(),
+          loadToday(),
+          loadFreshness(),
         ]);
         renderPaperAutomation(paper, lastTradingDayStatus);
         renderPaperTransactions(sessions.sessions || []);
@@ -1910,7 +3059,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (mode === "live") {
         banner.className = "banner live app-banner-compact";
         banner.textContent =
-          "LIVE TRADING — journal entries are treated as real E*TRADE fills. Only switch here when you are ready.";
+          "LIVE TRADING — journal entries are tagged as real Robinhood fills. Only switch here when you are ready.";
       } else {
         banner.className = "banner paper app-banner-compact";
         banner.textContent =
@@ -1921,7 +3070,12 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
     function updateDayGateBanner(mode, tradingMode) {
       const banner = document.getElementById("day-gate-banner");
       if (!banner) return;
-      if (mode === "produce") {
+      if (mode === "context_only") {
+        banner.hidden = false;
+        banner.className = "banner paper app-banner-compact";
+        banner.textContent =
+          "CONTEXT ONLY — Market Activity adjusts confirmation by ±6 points and does not hard-block, except a panic pause (MA < 25 or SPY ≤ −2.5%). Opening Drive still needs MA ≥ 45.";
+      } else if (mode === "produce") {
         banner.hidden = false;
         banner.className = "banner caution-day app-banner-compact";
         const liveNote =
@@ -1967,9 +3121,9 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
     function renderFundingPlan(fp) {
       if (!fp) return;
       const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-      setTxt("funding-phase-label", fp.phase_label || "$5,000 → $20,000");
+      setTxt("funding-phase-label", fp.phase_label || "$15,000 → $30,000");
       setTxt("funding-rh-date", fp.rh_transition?.earliest_date || "—");
-      setTxt("funding-rh-amt", fp.rh_transition?.amount != null ? `+$${fmt(fp.rh_transition.amount)}` : "+$5,000");
+      setTxt("funding-rh-amt", fp.rh_transition?.amount != null ? `+$${fmt(fp.rh_transition.amount)}` : "+$15,000");
       const next = fp.next_funding;
       setTxt(
         "funding-next",
@@ -1979,7 +3133,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       );
       setTxt("funding-paper-pass", fp.scoreboard?.paper_pass ? "PASS" : "Not yet");
       const note = document.getElementById("funding-plan-note");
-      if (note) note.textContent = fp.notes || note.textContent;
+      if (note) note.textContent = `${fp.notes || note.textContent} ${capSentence(225)}`;
       const body = document.getElementById("funding-plan-body");
       if (!body) return;
       const stages = fp.stages || [];
@@ -1994,7 +3148,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
           <td>${r.cash_in ? "+$" + fmt(r.cash_in) : "—"}</td>
           <td>${r.invested_after != null ? "$" + fmt(r.invested_after) : "—"}</td>
           <td>${r.status_hint || "—"}</td>
-          <td class="brief">${r.gate || ""}</td>
+          <td class="brief">${r.gate || ""}${mentionsTradeTarget(r.gate) ? " " + capSentence(225) : ""}</td>
         </tr>
       `).join("");
     }
@@ -2016,7 +3170,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         updateDayGateBanner(s.day_gate_mode || "produce", s.trading_mode || "paper");
         document.getElementById("trading-mode").value = s.trading_mode || "paper";
         const dayGateSelect = document.getElementById("day-gate-mode");
-        if (dayGateSelect) dayGateSelect.value = s.day_gate_mode || "produce";
+        if (dayGateSelect) dayGateSelect.value = s.day_gate_mode || "context_only";
         document.getElementById("goal-pct").textContent = fmtPct(s.goal_pct);
         document.getElementById("goal-bar").style.width = Math.min(100, s.goal_pct) + "%";
         document.getElementById("goal-label").textContent =
@@ -2025,7 +3179,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         const ls = s.ledger_source || "paper";
         const setAcct = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
         setAcct("acct-ledger-source", ls);
-        setAcct("acct-paper-start", "$" + fmt(s.paper_starting_cash ?? 5000));
+        setAcct("acct-paper-start", "$" + fmt(s.paper_starting_cash ?? 15000));
         if (s.paper_balance) {
           setAcct("acct-paper-equity", "$" + fmt(s.paper_balance.equity));
           setAcct("acct-paper-settled", "$" + fmt(s.paper_balance.settled_cash));
@@ -2034,10 +3188,11 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         const note = document.getElementById("ledger-source-note");
         if (note) {
           note.textContent = ls === "paper"
-            ? "Paper book starts at $5,000 and updates from paper fills. TEST audit rows never change this balance. When Robinhood is connected, this becomes a read-only mirror of RH."
+            ? "Paper book sized at $15,000 and updates from paper fills. TEST audit rows never change this balance. When Robinhood is connected, this becomes a read-only mirror of RH."
             : "Ledger source is Robinhood — dashboard balance/audit are mirrors of the broker (source of truth).";
         }
         document.getElementById("original-basis").textContent = "$" + fmt(s.original_basis);
+        loadAccountReadouts();
 
         const dailyTarget = s.daily_target ?? 200;
         document.getElementById("daily-target").textContent = "$" + fmt(dailyTarget) + "/trade";
@@ -2050,14 +3205,16 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
 
         const tier = s.growth_tier || {};
         const nextAmt = tier.amount_to_next_tier ?? 0;
-        document.getElementById("next-tier-label").textContent = nextAmt > 0
-          ? `$${fmt(nextAmt)} to $${fmt(tier.next_balance)} → $${fmt(tier.next_daily_target)}/trade`
-          : "At top growth tier shown";
+        const nextTarget = tier.next_daily_target;
+        document.getElementById("next-tier-label").textContent = (nextAmt > 0
+          ? `$${fmt(nextAmt)} to $${fmt(tier.next_balance)} → $${fmt(nextTarget)}/trade. `
+          : "At top growth tier shown. ")
+          + capSentence(dailyTarget);
 
         const st = s.strategy || {};
         const dailyNet = st.daily_net_target ?? s.daily_target ?? 200;
         document.getElementById("strategy-rules").innerHTML = [
-        `Sell for <strong>$${fmt(dailyNet)} net/trade</strong> (#1 pick — one deploy at tier; 2nd trade exceptional days only)`,
+        `Sell for <strong>$${fmt(dailyNet)} net/trade</strong> (#1 pick — one deploy at tier; 2nd trade exceptional days only). ${capSentence(dailyNet)}`,
         `Stop <strong>−${st.stop_pct ?? 0.75}%</strong> · Max <strong>${st.max_trades_per_day ?? 2}</strong> trades/day (2nd after #1 win + GO market)`,
           `<strong>${st.entry_delay_minutes ?? 30}m</strong> entry delay · Window <strong>${st.entry_window_et ?? "10:00–14:30"}</strong> ET`,
           `Stop day after stop-out · Trade #2 only after a win on #1`,
@@ -2080,7 +3237,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
               const status = active ? "Current tier" : reached ? "Reached" : "Upcoming";
               return `<tr class="${active ? "growth-active" : ""}"><td>$${fmt(row.balance_at_least)}</td>`
                 + `<td>${row.structure_label || "—"}</td>`
-                + `<td>$${fmt(row.daily_target)}/trade</td>`
+                + `<td>$${fmt(row.daily_target)}/trade · ${capSentence(row.daily_target)}</td>`
                 + `<td>$${fmt(row.weekly_target ?? row.daily_target * 3)}/wk</td>`
                 + `<td>${status}</td></tr>`;
             }).join("")
@@ -2390,7 +3547,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         const s2 = rhythm.steps[1];
         screenNote.textContent =
           `Step 2 last run: ${s2.last_at ? fmtDateTimePT(s2.last_at) : "not yet today"} — `
-          + `use Trade tab → Prepare today's trades for buy / sell / stop columns.`;
+          + `use Ops → Prepare today's trades for buy / sell / stop columns.`;
       }
     }
 
@@ -2422,7 +3579,15 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       if (r.rhythm) renderDailyRhythm(r.rhythm);
       await loadPeriodScreener();
       await loadWatchlistStats();
-      toast(`Step 2 done — ${r.candidate_count || 0} candidates with buy / sell / stop on Trade tab.`);
+      const swCount = Number.isFinite(r.special_watch_count) ? r.special_watch_count : null;
+      const shortlist = Number.isFinite(r.overnight_shortlist_size) ? r.overnight_shortlist_size : null;
+      let funnelNote = "";
+      if (swCount !== null) {
+        funnelNote = ` Special Watch ${swCount}`;
+        if (shortlist !== null) funnelNote += `, overnight shortlist ${shortlist}`;
+        funnelNote += ".";
+      }
+      toast(`Step 2 done — ${r.candidate_count || 0} candidates with buy / sell / stop on the Ops tab.${funnelNote}`);
     }
 
     async function refreshLiveBeforeBuy() {
@@ -3089,13 +4254,13 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
             .join(" · ");
       document.getElementById("plan-assumptions").innerHTML = [
         `<strong>Assumptions</strong> (planning model — see Plan tab disclaimer)`,
-        `<strong>$${fmt(data.starting_basis)} start</strong> · RH CASH live earliest <strong>${a.rh_live_date || "2026-12-01"}</strong> (after Oct–Nov paper pass)`,
+        `<strong>$${fmt(data.starting_basis)} start</strong> · RH CASH live earliest <strong>${a.rh_live_date || "2027-01-04"}</strong> (after Dec 30/60/90 paper review)`,
         `${a.hit_rate_pct}% hit · ${a.tradeable_days_per_week} tradeable days/wk · ≤${a.sessions_per_week_cap || 5} sessions/wk · Annual ${a.sweep_rate_pct}% sweep`,
-        `${a.deposit_cadence || "+$5K every ~30 sessions to $20K"} · ${a.account_mode || a.settlement || "CASH / unlevered"}`,
+        `${a.deposit_cadence || "Dec paper $15k · RH live $15k on 2027-01-04"} · ${a.account_mode || a.settlement || "CASH / unlevered"}`,
         `<strong>Cash schedule</strong> (earliest sketches · evidence-gated):<br>&nbsp;&nbsp;${cashBlock}`,
         `${a.one_trade_per_day ? "One #1 pick/day" : ""} · ${a.second_trade || ""}`,
       ].join("<br>");
-      document.getElementById("plan-summary").textContent = data.summary || "";
+      document.getElementById("plan-summary").textContent = `${data.summary || ""} ${capSentence(225)}`;
       const mtg = data.months_to_goal || {};
       const gy = data.goal_year || {};
       const planMonthsEl = document.getElementById("plan-months-inj");
@@ -3108,10 +4273,22 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       const years = data.years || [];
       const y2026 = years.find((r) => r.year === 2026);
       const y2027 = years.find((r) => r.year === 2027);
+      const paperEl = document.getElementById("plan-paper-2026");
+      if (paperEl && y2026) paperEl.textContent = "$" + fmt(y2026.injection?.end_balance);
+      try {
+        const paperEnd = await api("/api/plan/paper-end-2026");
+        if (paperEl) paperEl.textContent = "Stored $" + fmt(paperEnd.stored_end);
+        const honestEndEl = document.getElementById("plan-paper-2026-honest");
+        if (honestEndEl) {
+          honestEndEl.textContent = paperEnd.available && paperEnd.honest_end != null
+            ? `Honest $${fmt(paperEnd.honest_end)}`
+            : "Honest: not yet rescored";
+        }
+      } catch (_paperEndErr) {
+        /* plan table still shows the stored ledger row */
+      }
       const beginEl = document.getElementById("plan-begin-2026");
-      if (beginEl && y2026) beginEl.textContent = "$" + fmt(y2026.injection?.start_balance);
-      const depEl = document.getElementById("plan-dep-2027");
-      if (depEl && y2027) depEl.textContent = "+$" + fmt(y2027.injection?.capital_injection);
+      if (beginEl && y2027) beginEl.textContent = "$" + fmt(y2027.injection?.start_balance);
       const yLast = years[years.length - 1];
       if (yLast) {
         const injLbl = document.getElementById("plan-y10-inj-label");
@@ -3141,13 +4318,14 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
           : (remaining - Number(base.end_balance || 0)));
         const deltaCls = delta >= 0 ? "plan-advantage" : "metric negative";
         const goalMilestone = (p.goal_pct || 0) >= 100 ? " plan-row-goal" : "";
+        const paperCls = row.is_paper_history ? " plan-row-paper" : "";
         const depCell = depositsShow > 0 ? `$${fmt(depositsShow)}` : "—";
         const growthSign = growth >= 0 ? "+" : "";
         const pctSign = growthPct >= 0 ? "+" : "";
         const deltaSign = delta >= 0 ? "+" : "";
-        const deploy = `${p.trade_deploy_label || "—"} · $${fmt(p.trade_net_target)}/tr`;
-        return `<tr class="${goalMilestone}">
-          <td><strong>${row.year}</strong></td>
+        const deploy = `${p.trade_deploy_label || "—"} · $${fmt(p.trade_net_target)}/tr · ${capSentence(p.trade_net_target)}`;
+        return `<tr class="${goalMilestone}${paperCls}">
+          <td><strong>${row.year}</strong>${row.is_paper_history ? ' <span class="brief">paper</span>' : ""}</td>
           <td>$${fmt(begin)}</td>
           <td><strong>$${fmt(remaining)}</strong></td>
           <td class="${growthCls}">${growthSign}$${fmt(growth)}</td>
@@ -3419,10 +4597,16 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
         loadHistorical(),
         loadDailyClose(),
         loadLearning(),
+        loadMaAttribution(),
+        loadReviewScoreboard(),
+        loadWalkforward(),
         loadAlerts(),
         loadQueue(),
         loadJournal(),
         loadOperatorDayLog(),
+        loadMtfScreen(),
+        loadWatchlistSuggestions(),
+        loadE4Review(),
       ]);
     }
 
@@ -3461,6 +4645,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
 
     async function runLightDashboardPoll() {
       await loadPaperAutomation();
+      await loadRobinhoodMirror();
     }
 
     async function runHeavyDashboardPoll() {
@@ -3507,6 +4692,10 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
 
     initAppNav();
     initPlanLinks();
+    document.getElementById("rh-account-picker")?.addEventListener("change", (ev) => {
+      if (!rhMirrorPayload) return;
+      renderRobinhoodMirror(rhMirrorPayload, ev.target.value);
+    });
 
     function on(id, event, handler) {
       const el = document.getElementById(id);
@@ -3537,6 +4726,18 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
           timeoutMs: 120000,
         });
         toast(`Loaded ${r.tickers_loaded} tickers. Enable Auto Refresh in Setup, then wait for ingest or run After-Close Ingest.command.`);
+        await loadRankedAndStats();
+      } catch (e) { toast(e.message); }
+    });
+    document.getElementById("load-r1000")?.addEventListener("click", async () => {
+      if (!confirm("Load the R1000 overnight universe (~1,000 names)? Existing tickers stay active. Ingest will take longer.")) return;
+      try {
+        const r = await api("/api/watchlist/load-preset", {
+          method: "POST",
+          body: JSON.stringify({ preset: "r1000", replace: false }),
+          timeoutMs: 120000,
+        });
+        toast(`Loaded R1000: ${r.tickers_loaded} tickers (${r.tickers_activated} activated). Run After-Close Ingest, then the overnight funnel.`);
         await loadRankedAndStats();
       } catch (e) { toast(e.message); }
     });
@@ -3834,7 +5035,7 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
       const status = document.getElementById("trading-mode-status");
       if (mode === "live") {
         const ok = window.confirm(
-          "Switch to LIVE mode? New journal entries will be tagged as real E*TRADE fills. Continue?"
+          "Switch to LIVE mode? New journal entries will be tagged as real Robinhood fills. Continue?"
         );
         if (!ok) {
           await loadSummary();
@@ -3873,11 +5074,14 @@ PYTHONPATH=src python3 scripts/run_period_screener.py --days 14 --save</pre>
           method: "PUT",
           body: JSON.stringify({ mode }),
         });
-        status.textContent =
-          r.mode === "produce"
-            ? `PRODUCE saved (MA ≥${r.produce_trade_min}).`
-            : `PRESERVE saved (MA ≥${r.trade_min} + bull gate).`;
-        toast(r.mode === "produce" ? "PRODUCE day gate enabled" : "PRESERVE day gate enabled");
+        const saved = {
+          context_only: "CONTEXT ONLY saved. Tape is context, except the panic pause.",
+          produce: `PRODUCE saved (MA ≥${r.produce_trade_min}).`,
+          hard_veto: `HARD VETO saved (MA ≥${r.trade_min} + bull gate).`,
+          preserve: `PRESERVE saved (MA ≥${r.trade_min} + bull gate).`,
+        };
+        status.textContent = saved[r.mode] || `Day gate saved (${r.mode}).`;
+        toast(status.textContent);
         await refreshAll();
       } catch (e) {
         if (status) status.textContent = "";

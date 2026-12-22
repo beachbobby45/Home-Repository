@@ -87,6 +87,7 @@ from investment_agent.journal import (
 )
 from investment_agent.growth_projection import build_ten_year_growth_plan
 from investment_agent.scenario import build_scenario_visualizer
+from investment_agent.overnight_funnel import ensure_special_watch_for_morning
 from investment_agent.watchlist import (
     add_special_watch_ticker,
     build_special_watch_report,
@@ -140,6 +141,7 @@ from investment_agent.risk_engine import (
     auto_engaged_kill_switch,
 )
 from investment_agent.broker.client import StubBrokerClient, fixture_paper_snapshot
+from investment_agent.broker.ia_snapshot import robinhood_mirror
 from investment_agent.broker.sync import latest_broker_balance, sync_from_client
 from investment_agent.execution.armed_plan import (
     PlanStatus,
@@ -149,6 +151,7 @@ from investment_agent.execution.armed_plan import (
 from investment_agent.execution.propose import propose_armed_plan, pdt_status_payload
 from investment_agent.execution.paper_runner import paper_status_payload, run_paper_tick
 from investment_agent.execution.paper_ledger import list_session_logs, paper_scoreboard
+from investment_agent.execution.paper_shadow import shadow_rank_report
 from investment_agent.execution.health_check import run_health_check
 from investment_agent.execution.ops_audit import (
     KIND_TEST,
@@ -157,6 +160,21 @@ from investment_agent.execution.ops_audit import (
     log_test_suite_results,
 )
 from investment_agent.execution.paper_sim import resolve_fill_mode
+from investment_agent.dashboard.readouts import (
+    annotate_session_row,
+    falling_knife_status,
+    go_live_checklist,
+    honest_vs_stored,
+    paper_end_2026,
+    random_control_strip,
+    render_review_scoreboard_html,
+    review_book_scoreboard,
+    settled_cash_readout,
+    market_activity_attribution,
+    top3_why,
+    walkforward_report,
+)
+from investment_agent.dashboard.today_view import build_freshness, build_today_view
 from investment_agent.funding_plan import build_funding_plan_payload
 from investment_agent.trade_proposal import (
     REJECTION_REASONS,
@@ -421,9 +439,9 @@ def api_scenario_visualizer(
 
 
 @app.get("/api/growth-plan/ten-year")
-def api_growth_plan_ten_year() -> dict[str, Any]:
-    """Year 1–10 projection: $5K base vs staged funding ladder to $20K invested."""
-    return build_ten_year_growth_plan()
+def api_growth_plan_ten_year(conn=Depends(_db)) -> dict[str, Any]:
+    """2026 paper history + 2027+ live $15k seed (2027 Begin never inherits paper)."""
+    return build_ten_year_growth_plan(conn=conn)
 
 
 @app.get("/api/cio/summary")
@@ -661,7 +679,11 @@ def api_prepare_morning(
     conn=Depends(_db),
     _: None = Depends(_require_api_key),
 ) -> dict[str, Any]:
-    """Step 2 — run screener and return trade candidates with size / sell / stop."""
+    """Step 2 — run screener and return trade candidates with size / sell / stop.
+
+    Always unions Tony's Special Watch (datacenter_us + extras) into the
+    pre-market assessment before ranking.
+    """
     if ingest_lock_active():
         raise HTTPException(status_code=503, detail=ingest_lock_message())
     from investment_agent.account import build_dashboard_summary
@@ -669,6 +691,8 @@ def api_prepare_morning(
 
     # Special Watch → active consideration pool (same Step 3 rules, no boost).
     sw_sync = sync_special_watch_into_consideration(conn, "datacenter_us")
+    # Overnight shortlist ∪ Tony's Special Watch. Does not change the day gate.
+    assessment = ensure_special_watch_for_morning(conn, refresh_if_missing=True)
     start, end = date_range_for_period(14, conn=conn)
     trading_dates = list_trading_dates(conn, count=14)
 
@@ -694,6 +718,7 @@ def api_prepare_morning(
     candidates = build_trading_candidates(conn, limit=15, period_days=14)
     status = build_trading_day_status(conn)
     rhythm = get_daily_rhythm_status(conn)
+    handoff = assessment.get("handoff") or {}
     return {
         "ok": True,
         "saved_run_id": run_id,
@@ -702,6 +727,12 @@ def api_prepare_morning(
         "trading_day": status,
         "rhythm": rhythm,
         "special_watch_sync": sw_sync,
+        "special_watch_preset": assessment.get("special_watch_preset"),
+        "special_watch_count": len(assessment.get("special_watch") or []),
+        "special_watch_included": assessment.get("special_watch_included"),
+        "morning_assessment_count": len(assessment.get("tickers") or []),
+        "overnight_shortlist_size": handoff.get("shortlist_size"),
+        "overnight_stale": handoff.get("stale"),
     }
 
 
@@ -839,6 +870,12 @@ def api_risk_kill_switch(
     }
 
 
+@app.get("/api/broker/robinhood")
+def api_broker_robinhood(account: str | None = None, conn=Depends(_db)) -> dict[str, Any]:
+    """Read-only Robinhood mirror. Does not pull, place, or change a gate."""
+    return robinhood_mirror(conn, account_id=account)
+
+
 @app.get("/api/broker/status")
 def api_broker_status(conn=Depends(_db)) -> dict[str, Any]:
     """Robinhood mirror + PDT slots (ledger cash when synced)."""
@@ -934,18 +971,151 @@ def api_execution_armed_plan_arm(
 class PaperTickBody(BaseModel):
     session_date_et: str | None = None
     force_complete: bool = False
-    starting_cash: float = 5_000.0
+    starting_cash: float = 15_000.0
 
 
 @app.get("/api/paper/status")
 def api_paper_status(conn=Depends(_db)) -> dict[str, Any]:
     """Internal paper ledger status (no Robinhood)."""
-    return paper_status_payload(conn)
+    payload = paper_status_payload(conn)
+    payload["skipped_falling_knife"] = falling_knife_status(conn)
+    return payload
 
 
 @app.get("/api/paper/scoreboard")
 def api_paper_scoreboard(conn=Depends(_db)) -> dict[str, Any]:
     return paper_scoreboard(conn)
+
+
+@app.get("/api/paper/shadow")
+def api_paper_shadow(conn=Depends(_db)) -> dict[str, Any]:
+    """Zero-capital outcomes for prep ranks #1, #2, and #3."""
+    return shadow_rank_report(conn)
+
+
+@app.get("/api/paper/honest-vs-stored")
+def api_paper_honest_vs_stored(conn=Depends(_db)) -> dict[str, Any]:
+    """Stored vs honest paper P&L. Read-only; does not fetch bars or write."""
+    return honest_vs_stored(conn)
+
+
+@app.get("/api/paper/go-live-checklist")
+def api_paper_go_live_checklist(conn=Depends(_db)) -> dict[str, Any]:
+    """Go-live criteria with live values. Read-only."""
+    return go_live_checklist(conn)
+
+
+@app.get("/api/paper/settled-cash")
+def api_paper_settled_cash(conn=Depends(_db)) -> dict[str, Any]:
+    """Settled vs unsettled cash, T+1 dates, and scaling state. Read-only."""
+    return settled_cash_readout(conn)
+
+
+@app.get("/api/paper/random-control")
+def api_paper_random_control(conn=Depends(_db)) -> dict[str, Any]:
+    """Stored strategy vs random-control comparison. Read-only."""
+    return random_control_strip(conn)
+
+
+@app.get("/api/plan/paper-end-2026")
+def api_plan_paper_end_2026(conn=Depends(_db)) -> dict[str, Any]:
+    """2026 paper end on stored and honest bases. Read-only."""
+    return paper_end_2026(conn)
+
+
+@app.get("/api/screener/mtf")
+def api_screener_mtf(conn=Depends(_db)) -> dict[str, Any]:
+    """Capped multi-timeframe shadow ranking. Read-only."""
+    from investment_agent.mtf_screener import resolve_screener_mode
+    from investment_agent.overnight_funnel import load_overnight_handoff
+    from investment_agent.rolling_watchlist import STATUS_PENDING, list_suggestions, list_watchlist
+
+    handoff = load_overnight_handoff(conn) or {}
+    pending = list_suggestions(conn, status=STATUS_PENDING)
+    return {
+        "ok": True,
+        "screener_mode": handoff.get("screener_mode") or resolve_screener_mode(),
+        "mtf_scores": handoff.get("mtf_scores") or [],
+        "deep_tier_top10": handoff.get("deep_tier_top10") or [],
+        "light_tier_20": handoff.get("light_tier_20") or [],
+        "near_miss_tickers": handoff.get("near_miss_tickers") or [],
+        "pinned_special_watch": handoff.get("pinned_special_watch") or [],
+        "e4_universe": handoff.get("e4_universe") or [],
+        "pending_suggestions_count": len(pending),
+        "watchlist": list_watchlist(conn),
+    }
+
+
+@app.get("/api/watchlist/rolling")
+def api_watchlist_rolling(conn=Depends(_db)) -> dict[str, Any]:
+    from investment_agent.rolling_watchlist import list_watchlist
+
+    rows = list_watchlist(conn)
+    return {"ok": True, "count": len(rows), "rows": rows, "auto_swap": False}
+
+
+@app.get("/api/watchlist/suggestions")
+def api_watchlist_suggestions(status: str | None = "pending", conn=Depends(_db)) -> dict[str, Any]:
+    from investment_agent.rolling_watchlist import list_suggestions
+
+    rows = list_suggestions(conn, status=None if status in (None, "", "all") else status)
+    return {"ok": True, "count": len(rows), "suggestions": rows, "auto_swap": False}
+
+
+@app.post("/api/watchlist/suggestions/{suggestion_id}/approve")
+def api_watchlist_suggestion_approve(
+    suggestion_id: int,
+    conn=Depends(_db),
+    _: None = Depends(_require_api_key),
+) -> dict[str, Any]:
+    from investment_agent.rolling_watchlist import approve_watchlist_suggestion
+
+    result = approve_watchlist_suggestion(conn, suggestion_id)
+    if not result.get("ok") and result.get("error") == "not_found":
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+    conn.commit()
+    return result
+
+
+@app.post("/api/watchlist/suggestions/{suggestion_id}/dismiss")
+def api_watchlist_suggestion_dismiss(
+    suggestion_id: int,
+    conn=Depends(_db),
+    _: None = Depends(_require_api_key),
+) -> dict[str, Any]:
+    from investment_agent.rolling_watchlist import dismiss_watchlist_suggestion
+
+    result = dismiss_watchlist_suggestion(conn, suggestion_id)
+    if not result.get("ok") and result.get("error") == "not_found":
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+    conn.commit()
+    return result
+
+
+@app.get("/api/paper/e4")
+def api_paper_e4(conn=Depends(_db)) -> dict[str, Any]:
+    """E4 Higher-Low Trend paper shadow. Does not read the other books' P&L into this curve."""
+    from investment_agent.e4_trend_shadow import e4_report
+
+    return e4_report(conn)
+
+
+@app.post("/api/paper/e4/tick")
+def api_paper_e4_tick(
+    conn=Depends(_db),
+    _: None = Depends(_require_api_key),
+    session_date_et: str | None = None,
+) -> dict[str, Any]:
+    from investment_agent.e4_trend_shadow import run_e4_trend_shadow_for_session
+    from investment_agent.trading_day import today_et_str
+
+    result = run_e4_trend_shadow_for_session(
+        conn,
+        session_date_et=session_date_et or today_et_str(),
+        force_complete=True,
+    )
+    conn.commit()
+    return result
 
 
 @app.get("/api/paper/sessions")
@@ -956,7 +1126,46 @@ def api_paper_sessions(
     conn=Depends(_db),
 ) -> dict[str, Any]:
     rows = list_session_logs(conn, account_name=account, since=since, limit=limit)
-    return {"ok": True, "count": len(rows), "sessions": rows}
+    sessions = [annotate_session_row(conn, row) for row in rows]
+    return {"ok": True, "count": len(sessions), "sessions": sessions}
+
+
+@app.get("/api/ops/top3-why")
+def api_ops_top3_why(conn=Depends(_db), session_date: str | None = None) -> dict[str, Any]:
+    """Stored top-3 gates and the recorded pick. Read-only."""
+    return top3_why(conn, session_date=session_date)
+
+
+@app.get("/api/ops/today")
+def api_ops_today(conn=Depends(_db)) -> dict[str, Any]:
+    """Today at a glance from stored rows. Read-only."""
+    return build_today_view(conn)
+
+
+@app.get("/api/review/ma-attribution")
+def api_review_ma_attribution(conn=Depends(_db)) -> dict[str, Any]:
+    """Paper results with MA below 50 versus MA at or above 50. Read-only."""
+    return market_activity_attribution(conn)
+
+
+@app.get("/api/data/freshness")
+def api_data_freshness(conn=Depends(_db)) -> dict[str, Any]:
+    """Quote, metrics, screener, and version freshness. Read-only."""
+    return build_freshness(conn)
+
+
+@app.get("/api/review/walkforward")
+def api_review_walkforward(conn=Depends(_db)) -> dict[str, Any]:
+    """Stored walk-forward report, or the command to produce one. Read-only."""
+    return walkforward_report(conn)
+
+
+@app.get("/api/review/book-scoreboard")
+def api_review_book_scoreboard(conn=Depends(_db)) -> dict[str, Any]:
+    """Three-book Review strip. Display only."""
+    payload = review_book_scoreboard(conn)
+    payload["html"] = render_review_scoreboard_html(payload)
+    return payload
 
 
 @app.post("/api/paper/tick")
@@ -1403,17 +1612,23 @@ def api_set_trading_mode(
     return {"ok": True, "mode": mode}
 
 
-@app.get("/api/settings/day-gate-mode")
-def api_get_day_gate_mode(conn=Depends(_db)) -> dict:
+def _day_gate_mode_payload(mode: str) -> dict:
+    from investment_agent.account import DAY_GATE_CONTEXT_ONLY, DAY_GATE_PRODUCE
     from investment_agent.market_activity import PRODUCE_TRADE_MIN, TRADE_MIN
 
-    mode = get_day_gate_mode(conn)
     return {
         "mode": mode,
         "trade_min": TRADE_MIN,
         "produce_trade_min": PRODUCE_TRADE_MIN,
-        "bull_gate_required": mode != "produce",
+        "bull_gate_required": mode not in (DAY_GATE_PRODUCE, DAY_GATE_CONTEXT_ONLY),
+        "context_only": mode == DAY_GATE_CONTEXT_ONLY,
     }
+
+
+@app.get("/api/settings/day-gate-mode")
+def api_get_day_gate_mode(conn=Depends(_db)) -> dict:
+    mode = get_day_gate_mode(conn)
+    return _day_gate_mode_payload(mode)
 
 
 @app.put("/api/settings/day-gate-mode")
@@ -1422,20 +1637,12 @@ def api_set_day_gate_mode(
     conn=Depends(_db),
     _: None = Depends(_require_api_key),
 ) -> dict:
-    from investment_agent.market_activity import PRODUCE_TRADE_MIN, TRADE_MIN
-
     try:
         mode = set_day_gate_mode(conn, body.mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     conn.commit()
-    return {
-        "ok": True,
-        "mode": mode,
-        "trade_min": TRADE_MIN,
-        "produce_trade_min": PRODUCE_TRADE_MIN,
-        "bull_gate_required": mode != "produce",
-    }
+    return {"ok": True, **_day_gate_mode_payload(mode)}
 
 
 @app.put("/api/settings/tax-rate")

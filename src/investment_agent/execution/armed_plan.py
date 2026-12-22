@@ -55,6 +55,8 @@ class ArmedPlan:
     day_gate_mode: str | None = None
     allow_trade: bool | None = None
     ma_score: int | None = None
+    extreme_panic_pause: bool | None = None
+    panic_reason: str | None = None
     equity_snapshot: float | None = None
     pdt_cap: int | None = None
     pdt_used: int | None = None
@@ -78,6 +80,8 @@ class ArmedPlan:
             "day_gate_mode": self.day_gate_mode,
             "allow_trade": self.allow_trade,
             "ma_score": self.ma_score,
+            "extreme_panic_pause": self.extreme_panic_pause,
+            "panic_reason": self.panic_reason,
             "equity_snapshot": self.equity_snapshot,
             "pdt_cap": self.pdt_cap,
             "pdt_used": self.pdt_used,
@@ -94,6 +98,7 @@ class ArmedPlan:
         d = dict(row)
         payload = json.loads(d["payload_json"])
         legs = [ArmedLeg(**leg) for leg in payload.get("legs") or []]
+        raw_panic = payload.get("extreme_panic_pause")
         return cls(
             id=d.get("id"),
             plan_uuid=d["plan_uuid"],
@@ -104,6 +109,8 @@ class ArmedPlan:
             day_gate_mode=d.get("day_gate_mode"),
             allow_trade=bool(d["allow_trade"]) if d.get("allow_trade") is not None else None,
             ma_score=d.get("ma_score"),
+            extreme_panic_pause=None if raw_panic is None else bool(raw_panic),
+            panic_reason=payload.get("panic_reason"),
             equity_snapshot=d.get("equity_snapshot"),
             pdt_cap=d.get("pdt_cap"),
             pdt_used=d.get("pdt_used"),

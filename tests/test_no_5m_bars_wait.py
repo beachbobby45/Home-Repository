@@ -155,7 +155,7 @@ class EmptyBarsRunnerTests(unittest.TestCase):
 
         bars = [
             {
-                "ts": f"{self.day}T09:35:00-04:00",
+                "ts": f"{self.day}T10:00:00-04:00",
                 "open": 301.0,
                 "high": 302.0,
                 "low": 299.0,  # trade through 300

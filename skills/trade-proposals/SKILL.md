@@ -53,4 +53,5 @@ python3 -m pytest tests/test_trade_proposal.py tests/test_pullback_entry.py test
 ## Phase 1B notes (Inc 17)
 
 - **Exceptional trade**: max 1/week after weekly guidance met; all signals GO; logged override.
-- Do not create proposals when Market Activity = NO TRADE (wire in Inc 15).
+- Preserve, produce, and hard_veto do not create proposals on a NO TRADE day.
+- Paper `context_only` (v0.9.42) does not hard-block a proposal that clears confirmation, except the extreme-panic pause.

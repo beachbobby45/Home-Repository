@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 
 # Defaults from approved product spec v3 (Phase 1 operating model)
 ORIGINAL_BASIS = 15_000.0
@@ -11,6 +12,21 @@ GOAL_ACCOUNT_VALUE = 5_000_000.0
 # Legacy E*TRADE-style $7+$7 inflated targets/sims — do not use for RH paper/live.
 DEFAULT_BUY_FEE = 0.0
 DEFAULT_SELL_FEE = 0.0
+
+# Robinhood regulatory sell-side fees (configurable; not commissions).
+# SEC Section 31: $20.60 per $1,000,000 of sell notional. Not charged when the
+# sale is $500 or less. Source: SEC fee rate used for this model's paper book.
+SEC_FEE_PER_MILLION = 20.60
+SEC_FEE_WAIVER_MAX_SALE = 500.0
+# FINRA Trading Activity Fee: $0.000195 per share, capped at $9.79 per trade.
+# Waived when the sell is 50 shares or fewer. Applies on sessions on/after
+# 2027-01-01 (not on the 2026 paper window).
+FINRA_TAF_PER_SHARE = 0.000195
+FINRA_TAF_MAX = 9.79
+FINRA_TAF_WAIVER_MAX_SHARES = 50
+FINRA_TAF_EFFECTIVE = date(2027, 1, 1)
+# Consolidated Audit Trail fee, per share, on sells.
+CAT_FEE_PER_SHARE = 0.000003
 DEFAULT_TAX_RESERVE_RATE = 0.25
 DEFAULT_MGMT_SWEEP_RATE = 0.10
 DEFAULT_TOTAL_SWEEP_RATE = DEFAULT_MGMT_SWEEP_RATE + DEFAULT_TAX_RESERVE_RATE
@@ -33,6 +49,9 @@ LOT_BASE_SIZE = 10_000.0
 LOT_SIZE_STEP = 5_000.0
 LOT_DAILY_BASE = 150.0
 LOT_DAILY_STEP = 50.0
+# Empirical per-trade net target (Nov 2026 paper): ~1.50% of deploy
+# ($5k→$75, $10k→$150, $15k→$225). Overrides the older $15k→$200 tier step.
+TRADE_NET_TARGET_PCT = 1.50
 
 # Tier threshold (equity) → virtual lot sizes (sum equals threshold at milestones)
 # $5K first tranche matches paper / RH Deposit #1 (post-PDT plan).
@@ -75,6 +94,47 @@ def round_trip_fees(
     sell_fee: float = DEFAULT_SELL_FEE,
 ) -> float:
     return buy_fee + sell_fee
+
+
+def _as_date(session_date: date | str | None) -> date | None:
+    if session_date is None:
+        return None
+    if isinstance(session_date, date):
+        return session_date
+    try:
+        return date.fromisoformat(str(session_date)[:10])
+    except ValueError:
+        return None
+
+
+def regulatory_sell_fee(
+    shares: int,
+    sell_notional: float,
+    *,
+    session_date: date | str | None = None,
+) -> float:
+    """Robinhood regulatory fees on a sell. Buy commission is zero.
+
+    SEC is skipped when ``sell_notional`` is at or below ``SEC_FEE_WAIVER_MAX_SALE``.
+    FINRA TAF is skipped before ``FINRA_TAF_EFFECTIVE`` and when ``shares`` is at
+    or below ``FINRA_TAF_WAIVER_MAX_SHARES``. CAT applies on every sell.
+    Returned to 6 decimal places so the per-share CAT fee stays visible before
+    the ledger rounds the round-trip net to cents.
+    """
+    qty = max(int(shares), 0)
+    notional = max(float(sell_notional), 0.0)
+    fee = 0.0
+    if notional > SEC_FEE_WAIVER_MAX_SALE:
+        fee += notional / 1_000_000.0 * SEC_FEE_PER_MILLION
+    session = _as_date(session_date)
+    if (
+        session is not None
+        and session >= FINRA_TAF_EFFECTIVE
+        and qty > FINRA_TAF_WAIVER_MAX_SHARES
+    ):
+        fee += min(qty * FINRA_TAF_PER_SHARE, FINRA_TAF_MAX)
+    fee += qty * CAT_FEE_PER_SHARE
+    return round(fee, 6)
 
 
 def sell_price_for_net_target(
@@ -151,15 +211,28 @@ def tradable_after_sweep(
 
 
 def lot_daily_production(lot_size: float) -> float:
-    """Daily net production rate for one virtual lot (e.g. $10K lot → $150, $5K → $75)."""
+    """Net production for one virtual lot at TRADE_NET_TARGET_PCT of lot size.
+
+    Keeps the validated ladder: $5K→$75, $10K→$150, $15K→$225, $20K→$300.
+    (Older step model had $15K→$200; that understated the 1.50% empirical target.)
+    """
     size = max(float(lot_size), 0.0)
     if size <= 0:
         return 0.0
-    # Below $10K: scale so the % move for a full target stays comparable ($5K → $75).
-    if size < LOT_BASE_SIZE:
-        return round(LOT_DAILY_BASE * (size / LOT_BASE_SIZE), 2)
-    steps = (size - LOT_BASE_SIZE) / LOT_SIZE_STEP
-    return round(LOT_DAILY_BASE + steps * LOT_DAILY_STEP, 2)
+    return round(size * (TRADE_NET_TARGET_PCT / 100.0), 2)
+
+
+def position_notional(tradable_cash: float) -> float:
+    """Cash used to size one position: the tier lot, never spare cash above it.
+
+    A $14,889 account is the $10K tier. Sizing on all $14,889 spreads the $150
+    tier goal into about a 1.0% price move, under the 1.5 reward-to-risk floor.
+    The lot is $10,000, so the price target stays 1.50%.
+    """
+    cash = max(float(tradable_cash), 0.0)
+    if cash <= 0:
+        return 0.0
+    return min(cash, float(tier_threshold_for_equity(cash)))
 
 
 def tier_threshold_for_equity(

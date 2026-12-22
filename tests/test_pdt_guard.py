@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 from investment_agent.db import connect, init_db
 from investment_agent.execution.pdt_guard import (
@@ -38,6 +40,18 @@ class PdtGuardTests(unittest.TestCase):
         self.assertEqual(week_monday_et("2026-11-04"), date(2026, 11, 2))
         self.assertEqual(week_monday_et(date(2026, 11, 2)), date(2026, 11, 2))
 
+    def test_default_operator_policy_allows_a_sixth_day(self) -> None:
+        equity = 5_000.0
+        days = ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06"]
+        for d in days:
+            record_day_trade(self.conn, session_date=d, ticker="AAA", equity_at_trade=equity)
+        self.conn.commit()
+        with patch.dict(os.environ, {"OPERATOR_WEEKLY_DAY_TRADE_CAP": "off"}):
+            gate = can_open_day_trade(self.conn, equity=equity, session_date="2026-11-07")
+        self.assertFalse(gate["operator_policy_enabled"])
+        self.assertTrue(gate["allowed"], gate)
+        self.assertIn("settled cash", gate["regulatory_note"])
+
     def test_allows_five_then_blocks_sixth(self) -> None:
         equity = 5_000.0
         days = [
@@ -60,7 +74,9 @@ class PdtGuardTests(unittest.TestCase):
             self.conn.commit()
             self.assertEqual(count_day_trades_in_week(self.conn, d), i + 1)
 
-        blocked = can_open_day_trade(self.conn, equity=equity, session_date="2026-11-07")
+        with patch.dict(os.environ, {"OPERATOR_WEEKLY_DAY_TRADE_CAP": "5"}):
+            blocked = can_open_day_trade(self.conn, equity=equity, session_date="2026-11-07")
+        self.assertTrue(blocked["operator_policy_enabled"])
         self.assertFalse(blocked["allowed"])
         self.assertEqual(blocked["used"], 5)
         self.assertIn("weekly_cap_reached_5", blocked["reason"] or "")
@@ -85,9 +101,15 @@ class PdtGuardTests(unittest.TestCase):
             equity_at_trade=5_000,
         )
         self.conn.commit()
-        gate = can_open_day_trade(
-            self.conn, equity=5_000, session_date="2026-11-02"
-        )
+        with patch.dict(os.environ, {"OPERATOR_WEEKLY_DAY_TRADE_CAP": "off"}):
+            open_gate = can_open_day_trade(
+                self.conn, equity=5_000, session_date="2026-11-02"
+            )
+        self.assertTrue(open_gate["allowed"])
+        with patch.dict(os.environ, {"OPERATOR_WEEKLY_DAY_TRADE_CAP": "5"}):
+            gate = can_open_day_trade(
+                self.conn, equity=5_000, session_date="2026-11-02"
+            )
         self.assertFalse(gate["allowed"])
         self.assertTrue(gate["already_recorded_today"])
 

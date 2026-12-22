@@ -42,6 +42,53 @@ def _metrics_map(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
     return {row["ticker"]: row for row in _latest_metrics(conn)}
 
 
+def _norm_ticker(value: object) -> str:
+    return str(value or "").strip().upper()
+
+
+def _ranked_sort_key(row: dict) -> tuple:
+    return (
+        -(row.get("opportunity_score") or 0),
+        -row["score"],
+        -row["days_screened"],
+        -(row.get("adv_dollar", 0) or 0),
+        row["ticker"],
+    )
+
+
+def _prefers_ranked_row(
+    row: dict,
+    reason: str | None,
+    other: dict,
+    other_reason: str | None,
+) -> bool:
+    """True when `row` should replace `other` for the same ticker.
+
+    A row that passes the rank gates beats one that does not. Otherwise the
+    higher-ranked copy wins (the same key `ranked` is sorted by).
+    """
+    row_passes = reason is None
+    other_passes = other_reason is None
+    if row_passes != other_passes:
+        return row_passes
+    return _ranked_sort_key(row) < _ranked_sort_key(other)
+
+
+def _unique_ranked(rows: list[dict]) -> list[dict]:
+    """Defensive collapse: one row per ticker, first occurrence wins."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for row in rows:
+        sym = _norm_ticker(row.get("ticker"))
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        if row.get("ticker") != sym:
+            row = {**row, "ticker": sym}
+        out.append(row)
+    return out
+
+
 def _swing_proximity(avg_range_pct: float) -> float:
     return max(0.0, 1.0 - abs(avg_range_pct - SWING_TARGET_PCT) / SWING_TARGET_PCT)
 
@@ -477,39 +524,72 @@ def build_ranked_candidates(
         requested_trading_days=period_days,
     )
     live = screen_candidates(conn)
-    live_map = {c.ticker: c for c in live}
+    live_map = {}
+    for card in live:
+        sym = _norm_ticker(card.ticker)
+        if sym and sym not in live_map:
+            live_map[sym] = card
     metrics_by_ticker = _metrics_map(conn)
+    metrics_norm: dict[str, sqlite3.Row] = {}
+    for key, metric in metrics_by_ticker.items():
+        sym = _norm_ticker(key)
+        if sym and sym not in metrics_norm:
+            metrics_norm[sym] = metric
     score_period = period_days
 
     ranked: list[dict] = []
     excluded: list[dict] = []
+    # One slot per ticker. The period pass records every name in `seen`,
+    # including names the gate excludes, and a later period row replaces that
+    # slot only when it ranks higher. The live pass leaves those names alone.
+    # A second live card updates the live slot instead of appending a row.
     seen: set[str] = set()
+    period_slots: dict[str, tuple[dict, str | None]] = {}
+    live_slots: dict[str, tuple[dict, str | None]] = {}
+
+    def _gate_reason(row: dict) -> str | None:
+        if require_dollar_rank_gate and not row.get("passes_dollar_rank_gate"):
+            return "dollar_rank_gate"
+        if require_opportunity_floor and not row.get("passes_opportunity_floor"):
+            return "opportunity_floor"
+        return None
+
+    def _keep(slots: dict[str, tuple[dict, str | None]], sym: str, enriched: dict, reason: str | None) -> None:
+        current = slots.get(sym)
+        if current is None or _prefers_ranked_row(enriched, reason, current[0], current[1]):
+            slots[sym] = (enriched, reason)
 
     for c in period["candidates"]:
-        card = live_map.get(c["ticker"])
-        row = _enrich_row(c, metrics_by_ticker.get(c["ticker"]), period_days=score_period, net_target=goal, conn=conn)
+        sym = _norm_ticker(c.get("ticker"))
+        if not sym:
+            continue
+        card = live_map.get(sym)
+        row = _enrich_row(
+            {**c, "ticker": sym},
+            metrics_norm.get(sym),
+            period_days=score_period,
+            net_target=goal,
+            conn=conn,
+        )
         enriched = {
             **row,
+            "ticker": sym,
             "entry_price": card.entry_price if card else None,
             "target_price": card.target_price if card else None,
             "stop_price": card.stop_price if card else None,
             "suggested_size": card.suggested_size if card else row.get("liquidity_cap"),
             "thesis_summary": card.thesis_summary if card else None,
         }
-        if require_dollar_rank_gate and not row.get("passes_dollar_rank_gate"):
-            excluded.append({**enriched, "excluded_reason": "dollar_rank_gate"})
-        elif require_opportunity_floor and not row.get("passes_opportunity_floor"):
-            excluded.append({**enriched, "excluded_reason": "opportunity_floor"})
-        else:
-            ranked.append(enriched)
-        seen.add(c["ticker"])
+        seen.add(sym)
+        _keep(period_slots, sym, enriched, _gate_reason(row))
 
     for card in live:
-        if card.ticker in seen:
+        sym = _norm_ticker(card.ticker)
+        if not sym or (sym in seen and sym not in live_slots):
             continue
-        m = metrics_by_ticker.get(card.ticker)
+        seen.add(sym)
         base = {
-            "ticker": card.ticker,
+            "ticker": sym,
             "days_screened": 0,
             "simulated_targets": 0,
             "simulated_stops": 0,
@@ -526,9 +606,10 @@ def build_ranked_candidates(
             "period_trading_days": period.get("trading_days_in_period", period["days_evaluated"]),
             "requested_trading_days": score_period,
         }
-        row = _enrich_row(base, m, period_days=score_period, net_target=goal, conn=conn)
+        row = _enrich_row(base, metrics_norm.get(sym), period_days=score_period, net_target=goal, conn=conn)
         enriched = {
             **row,
+            "ticker": sym,
             "entry_price": card.entry_price,
             "target_price": card.target_price,
             "stop_price": card.stop_price,
@@ -536,22 +617,16 @@ def build_ranked_candidates(
             "thesis_summary": card.thesis_summary,
             "liquidity_cap": card.liquidity_cap,
         }
-        if require_dollar_rank_gate and not row.get("passes_dollar_rank_gate"):
-            excluded.append({**enriched, "excluded_reason": "dollar_rank_gate"})
-        elif require_opportunity_floor and not row.get("passes_opportunity_floor"):
-            excluded.append({**enriched, "excluded_reason": "opportunity_floor"})
-        else:
-            ranked.append(enriched)
+        _keep(live_slots, sym, enriched, _gate_reason(row))
 
-    ranked.sort(
-        key=lambda r: (
-            -(r.get("opportunity_score") or 0),
-            -r["score"],
-            -r["days_screened"],
-            -r.get("adv_dollar", 0),
-            r["ticker"],
-        )
-    )
+    for row, reason in list(period_slots.values()) + list(live_slots.values()):
+        if reason is None:
+            ranked.append(row)
+        else:
+            excluded.append({**row, "excluded_reason": reason})
+
+    ranked.sort(key=_ranked_sort_key)
+    ranked = _unique_ranked(ranked)
     return {
         "period_days": period_days,
         "trading_days_in_period": period.get("trading_days_in_period", period["days_evaluated"]),

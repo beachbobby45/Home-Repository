@@ -162,14 +162,14 @@ class FillModeTests(unittest.TestCase):
     def test_touch_fills_on_exact_low(self) -> None:
         bars = [
             {
-                "ts": "2026-10-16T09:35:00-04:00",
+                "ts": "2026-10-16T10:00:00-04:00",
                 "open": 100,
                 "high": 100.2,
                 "low": 99.5,
                 "close": 99.8,
             },
             {
-                "ts": "2026-10-16T10:00:00-04:00",
+                "ts": "2026-10-16T10:05:00-04:00",
                 "open": 99.8,
                 "high": 101.5,
                 "low": 99.7,
@@ -205,14 +205,14 @@ class FillModeTests(unittest.TestCase):
     def test_trade_through_requires_strict_breach(self) -> None:
         bars = [
             {
-                "ts": "2026-10-16T09:35:00-04:00",
+                "ts": "2026-10-16T10:00:00-04:00",
                 "open": 100,
                 "high": 100.5,
                 "low": 99.0,
                 "close": 99.5,
             },
             {
-                "ts": "2026-10-16T10:00:00-04:00",
+                "ts": "2026-10-16T10:05:00-04:00",
                 "open": 99.5,
                 "high": 102.0,
                 "low": 99.4,

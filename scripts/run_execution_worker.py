@@ -34,8 +34,9 @@ from investment_agent.trading_day import today_et_str
 def _run_once(conn, *, equity: float, cash: float, account_id: str) -> dict:
     live = os.environ.get("EXECUTION_LIVE", "").strip() in {"1", "true", "yes"}
     if live:
-        # Placeholder: real Robinhood client will replace stub when credentials exist.
-        print("EXECUTION_LIVE set but Robinhood client not configured — using fixture sync.")
+        # The MCP client stays unconstructed. Orders also require the live lock
+        # (EXECUTION_LIVE=1, date >= 2027-01-04, and Bob's written-go file).
+        print("EXECUTION_LIVE set but this worker stays on the stub. No order is sent.")
     client = StubBrokerClient(
         fixture_paper_snapshot(equity=equity, cash=cash, account_id=account_id)
     )
