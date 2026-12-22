@@ -40,6 +40,8 @@ E4_ENTRY_START = time(10, 0)
 E4_ENTRY_END = time(12, 30)
 E4_FLATTEN = time(15, 55)
 E4_MIN_REWARD_RISK = 1.5
+E4_MARKET_CLOSE = time(16, 0)
+E4_TERMINAL_STATUSES = frozenset({"complete", "no_signal"})
 
 E4_SQL = """
 CREATE TABLE IF NOT EXISTS e4_shadow_trades (
@@ -63,6 +65,12 @@ CREATE TABLE IF NOT EXISTS e4_shadow_trades (
 
 CREATE INDEX IF NOT EXISTS idx_e4_trades_session
   ON e4_shadow_trades(session_date_et, ticker);
+
+CREATE TABLE IF NOT EXISTS e4_session_universes (
+  session_date_et TEXT PRIMARY KEY,
+  tickers_json TEXT NOT NULL,
+  locked_at TEXT NOT NULL
+);
 """
 
 
@@ -363,6 +371,63 @@ def simulate_e4_session(
     return closed
 
 
+def _clean_e4_tickers(tickers: list[str] | None) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for ticker in tickers or []:
+        symbol = str(ticker or "").upper().strip()
+        if symbol and symbol not in seen:
+            seen.add(symbol)
+            cleaned.append(symbol)
+        if len(cleaned) >= 5:
+            break
+    return cleaned
+
+
+def load_e4_session_universe(conn: sqlite3.Connection, session_date: str) -> list[str]:
+    """Return the Top-5 locked for ``session_date``, or an empty list."""
+    ensure_e4_schema(conn)
+    row = conn.execute(
+        "SELECT tickers_json FROM e4_session_universes WHERE session_date_et = ?",
+        (session_date[:10],),
+    ).fetchone()
+    if row is None:
+        return []
+    raw = row["tickers_json"] if isinstance(row, sqlite3.Row) else row[0]
+    try:
+        payload = json.loads(raw or "[]")
+    except json.JSONDecodeError:
+        return []
+    tickers = payload.get("tickers") if isinstance(payload, dict) else payload
+    if not isinstance(tickers, list):
+        return []
+    return _clean_e4_tickers(tickers)
+
+
+def lock_e4_session_universe(
+    conn: sqlite3.Connection,
+    tickers: list[str],
+    *,
+    session_date: str,
+) -> list[str]:
+    """Persist the first non-empty Top-5 for ``session_date``. Later calls reuse it."""
+    ensure_e4_schema(conn)
+    existing = load_e4_session_universe(conn, session_date)
+    if existing:
+        return existing
+    cleaned = _clean_e4_tickers(tickers)
+    if not cleaned:
+        return []
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO e4_session_universes (session_date_et, tickers_json, locked_at)
+        VALUES (?, ?, ?)
+        """,
+        (session_date[:10], json.dumps(cleaned), _now()),
+    )
+    return load_e4_session_universe(conn, session_date) or cleaned
+
+
 def load_e4_universe(conn: sqlite3.Connection) -> list[str]:
     raw = get_setting(conn, E4_UNIVERSE_KEY, "")
     if not raw:
@@ -385,15 +450,7 @@ def load_e4_universe(conn: sqlite3.Connection) -> list[str]:
 
 
 def save_e4_universe(conn: sqlite3.Connection, tickers: list[str], *, session_date: str) -> list[str]:
-    cleaned = []
-    seen: set[str] = set()
-    for ticker in tickers:
-        symbol = str(ticker or "").upper().strip()
-        if symbol and symbol not in seen:
-            seen.add(symbol)
-            cleaned.append(symbol)
-        if len(cleaned) >= 5:
-            break
+    cleaned = _clean_e4_tickers(tickers)
     set_setting(
         conn,
         E4_UNIVERSE_KEY,
@@ -717,6 +774,113 @@ def _default_fetch(ticker: str, session_date: str) -> list[dict]:
     return [bar for bar in raw if str(bar.get("date") or bar.get("ts") or "")[:10] == day]
 
 
+def _as_et(when: datetime | None) -> datetime:
+    current = when or datetime.now(ET)
+    if current.tzinfo is None:
+        return current.replace(tzinfo=ET)
+    return current.astimezone(ET)
+
+
+def _after_e4_close(session_date: str, as_of_et: datetime | None) -> bool:
+    when = _as_et(as_of_et)
+    day = date.fromisoformat(session_date[:10])
+    if when.date() > day:
+        return True
+    return when.date() == day and when.time() >= E4_MARKET_CLOSE
+
+
+def _open_e4_trade_count(conn: sqlite3.Connection, session_date: str) -> int:
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS n FROM e4_shadow_trades
+        WHERE session_date_et = ?
+          AND (exit_reason = 'open' OR net_pnl IS NULL)
+        """,
+        (session_date[:10],),
+    ).fetchone()
+    if row is None:
+        return 0
+    if isinstance(row, sqlite3.Row):
+        return int(row["n"] or 0)
+    return int(row[0] or 0)
+
+
+def e4_session_is_frozen(
+    conn: sqlite3.Connection,
+    session_date: str,
+    *,
+    as_of_et: datetime | None = None,
+) -> bool:
+    """True when this E4 day already finalized after the close and has no open rows."""
+    from investment_agent.execution.paper_ledger import get_session_log
+
+    ensure_e4_schema(conn)
+    day = session_date[:10]
+    if not _after_e4_close(day, as_of_et):
+        return False
+    log = get_session_log(conn, day, ACCOUNT_E4)
+    if not log or str(log.get("status") or "") not in E4_TERMINAL_STATUSES:
+        return False
+    return _open_e4_trade_count(conn, day) == 0
+
+
+def _other_books_equity(conn: sqlite3.Connection) -> dict[str, float]:
+    gate: dict[str, float] = {}
+    for name in (ACCOUNT_GATE, ACCOUNT_ALL):
+        try:
+            gate[name] = get_paper_balance(conn, name)["equity"]
+        except AssertionError:
+            continue
+    return gate
+
+
+def _frozen_e4_session_summary(
+    conn: sqlite3.Connection,
+    *,
+    session_date: str,
+) -> dict[str, Any]:
+    """Return the stored E4 day without deleting trades or rewriting fills."""
+    from investment_agent.execution.paper_ledger import get_session_log
+
+    day = session_date[:10]
+    trades = list_e4_trades(conn, session_date=day)
+    universe = load_e4_session_universe(conn, day) or load_e4_universe(conn)
+    log = get_session_log(conn, day, ACCOUNT_E4) or {}
+    closed = [row for row in trades if row.get("exit_reason") not in (None, "open")]
+    net = round(sum(float(row["net_pnl"] or 0) for row in closed), 2)
+    try:
+        balance = get_paper_balance(conn, ACCOUNT_E4)
+    except AssertionError:
+        balance = _replay_cash(list_e4_trades(conn))
+    stored = {
+        "ok": True,
+        "session_date_et": day,
+        "trades": len(trades),
+        "net_pnl": float(log["net_pnl"]) if log.get("net_pnl") is not None else net,
+        "balance": {
+            "settled_cash": float(balance.get("settled_cash") or 0),
+            "unsettled_cash": float(balance.get("unsettled_cash") or 0),
+            "equity": float(balance.get("equity") or 0),
+        },
+        "frozen": True,
+    }
+    return {
+        "ok": True,
+        "skipped": False,
+        "frozen": True,
+        "reason": "session_frozen",
+        "account": ACCOUNT_E4,
+        "paper_only": True,
+        "execution_live": 0,
+        "session_date_et": day,
+        "universe": universe,
+        "trades": trades,
+        "persist": stored,
+        "other_books_equity": _other_books_equity(conn),
+        "report": e4_report(conn),
+    }
+
+
 def run_e4_trend_shadow_for_session(
     conn: sqlite3.Connection,
     *,
@@ -724,17 +888,30 @@ def run_e4_trend_shadow_for_session(
     bars_by_ticker: dict[str, list[dict]] | None = None,
     as_of_et: datetime | None = None,
     force_complete: bool = False,
+    force: bool = False,
     fetch_bars: Callable[[str, str], list[dict]] | None = None,
 ) -> dict[str, Any]:
-    """Simulate and store one E4 session. Never sends a broker order."""
+    """Simulate and store one E4 session. Never sends a broker order.
+
+    A finalized session after 16:00 ET is frozen: later ticks return the stored
+    summary and do not rewrite trades, fills, or balances. Pass ``force=True``
+    only for an intentional manual backfill or test.
+    """
     from investment_agent.risk_engine import is_kill_switch_active
 
     if is_kill_switch_active(conn):
         return {"ok": False, "skipped": True, "reason": "kill_switch_active", "account": ACCOUNT_E4}
-    universe = load_e4_universe(conn)
+    ensure_e4_schema(conn)
+    day = session_date_et[:10]
+    if not force and e4_session_is_frozen(conn, day, as_of_et=as_of_et):
+        return _frozen_e4_session_summary(conn, session_date=day)
+    universe = load_e4_session_universe(conn, day)
+    if not universe:
+        universe = load_e4_universe(conn)
+        if universe:
+            universe = lock_e4_session_universe(conn, universe, session_date=day)
     if not universe:
         return {"ok": True, "skipped": True, "reason": "no_universe", "account": ACCOUNT_E4, "paper_only": True}
-    day = session_date_et[:10]
     if bars_by_ticker is None:
         fetcher = fetch_bars or _default_fetch
         bars_by_ticker = {ticker: fetcher(ticker, day) for ticker in universe}
@@ -752,15 +929,10 @@ def run_e4_trend_shadow_for_session(
     for trade in trades:
         trade["session_date_et"] = day
     stored = persist_e4_session(conn, session_date=day, trades=trades)
-    gate = {}
-    for name in (ACCOUNT_GATE, ACCOUNT_ALL):
-        try:
-            gate[name] = get_paper_balance(conn, name)["equity"]
-        except AssertionError:
-            continue
     return {
         "ok": True,
         "skipped": False,
+        "frozen": False,
         "account": ACCOUNT_E4,
         "paper_only": True,
         "execution_live": 0,
@@ -768,6 +940,6 @@ def run_e4_trend_shadow_for_session(
         "universe": universe,
         "trades": trades,
         "persist": stored,
-        "other_books_equity": gate,
+        "other_books_equity": _other_books_equity(conn),
         "report": e4_report(conn),
     }

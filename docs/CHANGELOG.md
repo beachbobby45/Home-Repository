@@ -2,6 +2,13 @@
 
 Releases are also stamped in `src/investment_agent/version.py`. This file starts at 0.9.16; earlier notes live in the decision docs (`docs/DEC_PAPER_15K_SCALE.md` and the phase specs).
 
+## 0.9.46 — E4 session freeze
+
+- After 16:00 ET, a finalized `e4_trend_shadow` session stays frozen. Evening paper-worker ticks for that `session_date_et` return the stored summary and do not `DELETE` that day's `e4_shadow_trades` or rewrite `paper_fills` / `paper_balances`. A later nightly Top-5 rotation therefore cannot wipe a completed E4 day. `force=True` still recomputes when a manual backfill or test asks for it.
+- The first E4 run for a `session_date_et` locks that day's Top-5 in `e4_session_universes`. Later ticks for the same date reuse the locked list even if `rolling_watchlist` or the mutable E4 universe setting changes.
+
+The profit target stays 1.50%, the stop stays 0.75%, the stop-risk cap stays $50, minimum reward-to-risk stays 1.5, max positions stay 2, and the 2% / 5% / 10% drawdown limits, PDT guard, and kill switch are unchanged. `EXECUTION_LIVE` stays 0. The dashboard still binds to 127.0.0.1. E4 keeps its own 1.00% / 1.50% geometry and the same $50 stop-risk cap.
+
 ## 0.9.45 — Review scoreboard
 
 - The Review tab opens with a three-card scoreboard for Gate Approved (`gate_approved`), All Signals (`all_signals`), and Green Breather (`e4_trend_shadow`). Each card shows the current dollar balance from the $15,000 start, net P&L, fills toward the 50-fill go-live bar, win rate, and worst drawdown. A book with no fills shows `—` for win rate and drawdown. Green Breather with no fills yet still renders at $15,000.
