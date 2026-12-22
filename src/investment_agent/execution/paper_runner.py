@@ -911,6 +911,7 @@ def _run_e4_shadow(
     session_date_et: str,
     as_of_et: datetime,
     force_complete: bool,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Isolated E4 paper shadow. A failure here does not change the other books."""
     try:
@@ -921,6 +922,7 @@ def _run_e4_shadow(
             session_date_et=session_date_et,
             as_of_et=as_of_et,
             force_complete=force_complete,
+            force=force,
         )
     except Exception as exc:  # noqa: BLE001 — shadow must not break the live paper tick
         return {

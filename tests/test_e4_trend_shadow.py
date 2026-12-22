@@ -19,6 +19,7 @@ from investment_agent.e4_trend_shadow import (
     E4_MAX_STOP_RISK,
     E4_MIN_REWARD_RISK,
     find_e4_signals,
+    load_e4_session_universe,
     run_e4_trend_shadow_for_session,
     save_e4_universe,
     simulate_e4_session,
@@ -38,9 +39,18 @@ from investment_agent.rolling_watchlist import (
 from investment_agent.strategy import MAX_STOP_RISK_DOLLARS, STOP_PCT, TARGET_PCT
 
 
-def _bar(clock: str, open_: float, high: float, low: float, close: float, *, volume: float = 1000) -> dict:
+def _bar(
+    clock: str,
+    open_: float,
+    high: float,
+    low: float,
+    close: float,
+    *,
+    volume: float = 1000,
+    day: str = "2026-12-17",
+) -> dict:
     return {
-        "ts": f"2026-12-17T{clock}:00-05:00",
+        "ts": f"{day}T{clock}:00-05:00",
         "open": open_,
         "high": high,
         "low": low,
@@ -49,21 +59,21 @@ def _bar(clock: str, open_: float, high: float, low: float, close: float, *, vol
     }
 
 
-def _session(*, entry_open: float = 100.0, entry_high: float = 100.2) -> list[dict]:
+def _session(*, entry_open: float = 100.0, entry_high: float = 100.2, day: str = "2026-12-17") -> list[dict]:
     bars = [
-        _bar("09:30", 100.0, 100.4, 99.9, 100.3),
-        _bar("09:35", 100.3, 100.8, 100.2, 100.7),
-        _bar("09:40", 100.7, 101.2, 100.6, 101.1),
-        _bar("09:45", 101.1, 101.6, 101.0, 101.5),
-        _bar("09:50", 101.5, 102.0, 101.4, 101.9),
-        _bar("09:55", 101.9, 102.4, 101.8, 102.3),
-        _bar("10:00", 102.3, 102.8, 102.2, 102.7),
-        _bar("10:05", 102.7, 103.1, 102.6, 103.0),
-        _bar("10:10", 103.0, 103.05, 102.4, 102.5),
-        _bar("10:15", 102.5, 103.4, 102.45, 103.2),
-        _bar("10:20", entry_open, entry_high, entry_open - 0.1, entry_open + 0.05),
-        _bar("11:00", entry_open, entry_open * 1.02, entry_open * 0.998, entry_open * 1.01),
-        _bar("15:55", entry_open, entry_open + 0.2, entry_open - 0.1, entry_open),
+        _bar("09:30", 100.0, 100.4, 99.9, 100.3, day=day),
+        _bar("09:35", 100.3, 100.8, 100.2, 100.7, day=day),
+        _bar("09:40", 100.7, 101.2, 100.6, 101.1, day=day),
+        _bar("09:45", 101.1, 101.6, 101.0, 101.5, day=day),
+        _bar("09:50", 101.5, 102.0, 101.4, 101.9, day=day),
+        _bar("09:55", 101.9, 102.4, 101.8, 102.3, day=day),
+        _bar("10:00", 102.3, 102.8, 102.2, 102.7, day=day),
+        _bar("10:05", 102.7, 103.1, 102.6, 103.0, day=day),
+        _bar("10:10", 103.0, 103.05, 102.4, 102.5, day=day),
+        _bar("10:15", 102.5, 103.4, 102.45, 103.2, day=day),
+        _bar("10:20", entry_open, entry_high, entry_open - 0.1, entry_open + 0.05, day=day),
+        _bar("11:00", entry_open, entry_open * 1.02, entry_open * 0.998, entry_open * 1.01, day=day),
+        _bar("15:55", entry_open, entry_open + 0.2, entry_open - 0.1, entry_open, day=day),
     ]
     return bars
 
@@ -305,6 +315,182 @@ def test_guardrails_and_dashboard_routes(tmp_path):
             assert "Multi-timeframe 3%–5% screen" in page.text
     # The dismissed suggestion is gone. Approve path is covered on a fresh pending row.
     assert suggestion["ticker"] == "NEAR"
+    conn.close()
+
+
+def _e4_book_snapshot(conn: sqlite3.Connection) -> dict:
+    trades = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT session_date_et, ticker, entry_ts, exit_ts, entry_price, exit_price,
+                   shares, exit_reason, net_pnl
+            FROM e4_shadow_trades
+            ORDER BY id
+            """
+        ).fetchall()
+    ]
+    fills = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT session_date_et, ticker, side, qty, price, fee, filled_at
+            FROM paper_fills
+            WHERE account_name = ?
+            ORDER BY id
+            """,
+            (ACCOUNT_E4,),
+        ).fetchall()
+    ]
+    balance = dict(
+        conn.execute(
+            """
+            SELECT settled_cash, unsettled_cash, equity
+            FROM paper_balances WHERE account_name = ?
+            """,
+            (ACCOUNT_E4,),
+        ).fetchone()
+    )
+    return {"trades": trades, "fills": fills, "balance": balance}
+
+
+def test_completed_session_stays_frozen_after_universe_rotation(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+    day = "2026-12-21"
+    monday = ["GNRC", "GLW", "CEG", "NVT", "KMX"]
+    tuesday = ["VST", "DRAM", "IESC", "GNRC", "GLW"]
+    conn = sqlite3.connect(init_db(tmp_path / "agent.db"))
+    conn.row_factory = sqlite3.Row
+    ensure_paper_accounts(conn, starting_cash=15_000)
+    save_e4_universe(conn, monday, session_date=day)
+    bars = _session(entry_open=100.0, day=day)
+    closed = run_e4_trend_shadow_for_session(
+        conn,
+        session_date_et=day,
+        bars_by_ticker={ticker: bars for ticker in monday},
+        as_of_et=datetime(2026, 12, 21, 16, 6, tzinfo=et),
+        force_complete=True,
+        fetch_bars=lambda *_args: [],
+    )
+    assert closed["frozen"] is False
+    assert closed["universe"] == monday
+    assert any(trade["ticker"] == "CEG" or trade["ticker"] == "GNRC" for trade in closed["trades"])
+    before = _e4_book_snapshot(conn)
+    assert before["trades"]
+    assert before["fills"]
+    save_e4_universe(conn, tuesday, session_date="2026-12-22")
+    evening = run_e4_trend_shadow_for_session(
+        conn,
+        session_date_et=day,
+        bars_by_ticker={ticker: bars for ticker in tuesday},
+        as_of_et=datetime(2026, 12, 21, 20, 0, tzinfo=et),
+        force_complete=True,
+        fetch_bars=lambda *_args: [],
+    )
+    assert evening["frozen"] is True
+    assert evening["reason"] == "session_frozen"
+    assert evening["universe"] == monday
+    assert _e4_book_snapshot(conn) == before
+    tick = run_paper_tick(conn, session_date_et=day, force_complete=True)
+    assert tick["e4_trend_shadow"]["frozen"] is True
+    assert _e4_book_snapshot(conn) == before
+    conn.close()
+
+
+def test_intraday_ticks_reuse_the_locked_morning_universe(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+    day = "2026-12-21"
+    morning = ["GNRC", "GLW", "CEG", "NVT", "KMX"]
+    rotated = ["VST", "DRAM", "IESC", "GNRC", "GLW"]
+    conn = sqlite3.connect(init_db(tmp_path / "agent.db"))
+    conn.row_factory = sqlite3.Row
+    ensure_paper_accounts(conn, starting_cash=15_000)
+    save_e4_universe(conn, morning, session_date=day)
+    bars = _session(entry_open=100.0, day=day)
+    first = run_e4_trend_shadow_for_session(
+        conn,
+        session_date_et=day,
+        bars_by_ticker={ticker: bars for ticker in morning},
+        as_of_et=datetime(2026, 12, 21, 11, 0, tzinfo=et),
+        fetch_bars=lambda *_args: [],
+    )
+    assert first["universe"] == morning
+    assert load_e4_session_universe(conn, day) == morning
+    save_e4_universe(conn, rotated, session_date=day)
+    later = run_e4_trend_shadow_for_session(
+        conn,
+        session_date_et=day,
+        bars_by_ticker={ticker: bars for ticker in morning + rotated},
+        as_of_et=datetime(2026, 12, 21, 13, 0, tzinfo=et),
+        fetch_bars=lambda *_args: [],
+    )
+    assert later["frozen"] is False
+    assert later["universe"] == morning
+    assert load_e4_session_universe(conn, day) == morning
+    tickers = {trade["ticker"] for trade in later["trades"]}
+    assert tickers <= set(morning)
+    assert "VST" not in tickers and "DRAM" not in tickers and "IESC" not in tickers
+    conn.close()
+
+
+def test_force_recomputes_a_frozen_session(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+    day = "2026-12-21"
+    monday = ["GNRC", "GLW", "CEG", "NVT", "KMX"]
+    conn = sqlite3.connect(init_db(tmp_path / "agent.db"))
+    conn.row_factory = sqlite3.Row
+    ensure_paper_accounts(conn, starting_cash=15_000)
+    save_e4_universe(conn, monday, session_date=day)
+    bars = _session(entry_open=100.0, day=day)
+    closed = run_e4_trend_shadow_for_session(
+        conn,
+        session_date_et=day,
+        bars_by_ticker={ticker: bars for ticker in monday},
+        as_of_et=datetime(2026, 12, 21, 16, 6, tzinfo=et),
+        force_complete=True,
+        fetch_bars=lambda *_args: [],
+    )
+    original = _e4_book_snapshot(conn)
+    conn.execute("UPDATE e4_shadow_trades SET net_pnl = -999.0 WHERE session_date_et = ?", (day,))
+    frozen = run_e4_trend_shadow_for_session(
+        conn,
+        session_date_et=day,
+        bars_by_ticker={ticker: bars for ticker in monday},
+        as_of_et=datetime(2026, 12, 21, 21, 0, tzinfo=et),
+        force_complete=True,
+        fetch_bars=lambda *_args: [],
+    )
+    assert frozen["frozen"] is True
+    mutated = conn.execute(
+        "SELECT net_pnl FROM e4_shadow_trades WHERE session_date_et = ?",
+        (day,),
+    ).fetchone()
+    assert float(mutated["net_pnl"]) == -999.0
+    recomputed = run_e4_trend_shadow_for_session(
+        conn,
+        session_date_et=day,
+        bars_by_ticker={ticker: bars for ticker in monday},
+        as_of_et=datetime(2026, 12, 21, 21, 0, tzinfo=et),
+        force_complete=True,
+        force=True,
+        fetch_bars=lambda *_args: [],
+    )
+    assert recomputed["frozen"] is False
+    assert recomputed["universe"] == monday
+    restored = _e4_book_snapshot(conn)
+    assert restored["trades"][0]["net_pnl"] == original["trades"][0]["net_pnl"]
+    assert restored["fills"] == original["fills"]
+    assert restored["balance"]["equity"] == original["balance"]["equity"]
+    assert closed["persist"]["net_pnl"] == recomputed["persist"]["net_pnl"]
     conn.close()
 
 
